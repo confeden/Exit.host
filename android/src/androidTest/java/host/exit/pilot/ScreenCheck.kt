@@ -1,0 +1,170 @@
+package host.exit.pilot
+
+import android.app.Activity
+import android.app.Instrumentation
+import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
+import android.graphics.Rect
+import android.os.Bundle
+import android.os.SystemClock
+import android.view.View
+import android.view.ViewGroup
+import android.widget.Checkable
+import android.widget.EditText
+import android.widget.ListView
+import android.widget.TextView
+import java.util.Locale
+import java.util.concurrent.FutureTask
+
+// Separate instrumentation APK. Run with the pilot stopped on a test phone.
+// Only change the orientation of our activities, never global device settings.
+class ScreenCheck : Instrumentation() {
+    private var resumed: Activity? = null // main thread only
+    private var step = "start"
+
+    override fun onCreate(arguments: Bundle?) {
+        super.onCreate(arguments)
+        start()
+    }
+
+    override fun callActivityOnResume(activity: Activity) {
+        super.callActivityOnResume(activity)
+        resumed = activity
+    }
+
+    override fun onStart() {
+        val result = Bundle()
+        try {
+            startActivitySync(Intent(targetContext, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+            home(false)
+            home(true)
+            home(false)
+            if (AccessApi.cached(targetContext) == null && !AccessApi.awaiting(targetContext)) {
+                await("open account") { views ->
+                    views.firstOrNull { it.contentDescription == "Аккаунт · Вход" }?.performClick() == true
+                }
+                await("two access options") { views ->
+                    val cards = views.mapNotNull { it.contentDescription?.toString() }
+                    val paid = views.firstOrNull { it.contentDescription?.startsWith("PAID.") == true }
+                        ?: return@await false
+                    check(cards.any { "до 5 устройств" in it && "FREE" in it })
+                    check(cards.none { "VPN" in it || "IPv" in it || "://" in it })
+                    check(views.named("У меня уже есть доступ")?.fullyVisible() == true)
+                    paid.performClick()
+                }
+                await("PAID is future only") { views ->
+                    if (views.named("Открыть Витрину") == null) return@await false
+                    check(views.filterIsInstance<TextView>().any { "ещё не открыты" in it.text })
+                    views.named("Назад к доступу")?.performClick() == true
+                }
+                await("close account") { views ->
+                    views.named("У меня уже есть доступ") != null && views.named("Назад")?.performClick() == true
+                }
+                await("account returned home") { resumed is MainActivity }
+                result.putString("account","FREE and PAID passed")
+            }
+            await("open settings") { views -> views.named("Настройки")?.performClick() == true }
+            await("user apps") { views ->
+                val list = views.list() ?: return@await false
+                val system = views.named("Системные") ?: return@await false
+                if (list.childCount == 0) return@await false
+                check(!(system as Checkable).isChecked)
+                check((0 until list.count).none { list.item(it).system })
+                check(views.filterIsInstance<EditText>().single().fullyVisible())
+                result.putInt("userApps",list.count)
+                system.performClick()
+            }
+            var search = ""
+            await("system apps") { views ->
+                val list = views.list() ?: return@await false
+                if (list.childCount == 0 || !list.item(0).system) return@await false
+                check((0 until list.count).all { list.item(it).system })
+                result.putInt("systemApps",list.count)
+                search = list.item(0).id.uppercase(Locale.ROOT)
+                views.filterIsInstance<EditText>().single().setText(search)
+                true
+            }
+            for (wide in listOf(false,true,false)) {
+                rotate(wide)
+                await("restore search and system filter") { views ->
+                    val list = views.list() ?: return@await false
+                    if (list.childCount == 0 || !list.getChildAt(0).fullyVisible()) return@await false
+                    check((views.named("Системные") as Checkable).isChecked)
+                    check(views.filterIsInstance<EditText>().single().text.toString() == search)
+                    check((0 until list.count).all { list.item(it).system })
+                    check((0 until list.count).any { list.item(it).id.uppercase(Locale.ROOT) == search })
+                    true
+                }
+            }
+            await("clear search") { it.named("Очистить поиск")?.performClick() == true }
+            await("restore list") { views ->
+                val list = views.list() ?: return@await false
+                list.count == result.getInt("systemApps") && views.named("Назад")?.performClick() == true
+            }
+            await("return home") { resumed is MainActivity && it.named("Настройки")?.fullyVisible() == true }
+            result.putString("check","screens passed")
+            finish(Activity.RESULT_OK,result)
+        } catch (e: Exception) {
+            result.putString("check","failed at $step (${e.javaClass.simpleName})")
+            finish(Activity.RESULT_CANCELED,result)
+        }
+    }
+
+    private fun rotate(wide: Boolean) {
+        val orientation = if (wide) Configuration.ORIENTATION_LANDSCAPE else Configuration.ORIENTATION_PORTRAIT
+        val requested = if (wide) ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        await("rotate $wide") {
+            val activity = checkNotNull(resumed)
+            if (activity.requestedOrientation != requested) activity.requestedOrientation = requested
+            activity.resources.configuration.orientation == orientation &&
+                (activity.window.decorView.width > activity.window.decorView.height) == wide
+        }
+    }
+
+    private fun home(wide: Boolean) {
+        rotate(wide)
+        await("home layout $wide") { views ->
+            val labels = views.filterIsInstance<TextView>().map { it.text.toString() }
+            val action = views.named("Подключить") ?: views.named("Повторить") ?: return@await false
+            val settings = views.named("Настройки") ?: return@await false
+            val portal = views.filterIsInstance<PortalView>().single()
+            check(labels.size == 5 && labels.containsAll(listOf("exit.host","Настройки")))
+            check(views.any { it.contentDescription?.startsWith("Аккаунт · ") == true && it.fullyVisible() })
+            check(labels.none { it.contains("://") || it.contains("IPv") || it.contains("устройств") })
+            action.fullyVisible() && settings.fullyVisible() && portal.fullyVisible() &&
+                settings.onScreen().top >= action.onScreen().bottom
+        }
+    }
+
+    private fun View.onScreen() = Rect().also { getGlobalVisibleRect(it) }
+    private fun View.fullyVisible() = onScreen().let { width > 0 && height > 0 && it.width() == width && it.height() == height }
+    private fun List<View>.named(value: String) = firstOrNull { it.contentDescription == value && it.isEnabled }
+    private fun List<View>.list() = filterIsInstance<ListView>().singleOrNull()
+    private fun ListView.item(i: Int) = getItemAtPosition(i) as InstalledApp
+    private fun View.collect(views: MutableList<View>) {
+        if (visibility != View.VISIBLE) return
+        views.add(this)
+        if (this is ViewGroup) for (i in 0 until childCount) getChildAt(i).collect(views)
+    }
+
+    private fun await(label: String, condition: (List<View>) -> Boolean) {
+        step = label
+        val deadline = SystemClock.elapsedRealtime() + 8000
+        do {
+            val test = FutureTask {
+                val activity = resumed ?: return@FutureTask false
+                val root = activity.window.decorView
+                if (!root.isLaidOut || !root.hasWindowFocus() || root.isLayoutRequested) return@FutureTask false
+                val views = mutableListOf<View>()
+                root.collect(views)
+                condition(views)
+            }
+            runOnMainSync(test)
+            if (test.get()) return
+            SystemClock.sleep(80)
+        } while (SystemClock.elapsedRealtime() < deadline)
+        error("Timed out")
+    }
+}

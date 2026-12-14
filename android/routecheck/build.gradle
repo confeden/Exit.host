@@ -1,0 +1,14 @@
+apply plugin: 'com.android.application'
+
+android {
+    namespace = 'host.exit.routecheck'
+    compileSdk = 37
+
+    defaultConfig {
+        applicationId = 'host.exit.routecheck'
+        minSdk = 23
+        targetSdk = 37
+        versionCode = 1
+        versionName = '0.1.0-test'
+    }
+}

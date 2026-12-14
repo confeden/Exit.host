@@ -1,0 +1,4 @@
+<resources>
+    <string name="permission_denied">Android не разрешил подключение</string>
+    <string name="direct_count">Напрямую  ·  %1$d из %2$d</string>
+</resources>

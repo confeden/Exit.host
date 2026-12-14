@@ -1,0 +1,78 @@
+# Exit.host for Android
+
+The application uses Android [VpnService](https://developer.android.com/develop/connectivity/vpn)
+and a Go transport library. The normal connection covers the device with
+explicit application exceptions. Android requires VPN consent and can
+replace another VPN. No root access is required. The app offers only FREE.
+The release package `host.exit` signs in through the [Telegram account
+service](../access/). The separate debug package `host.exit.pilot` also
+supports a private USB enrollment. See the [gateway policy](../pilot/FREE.md).
+
+Home shows the Exit.host mark, account badge, connection state, one primary action and
+**Настройки** at the bottom. Opening rotates the vector mark into a portal.
+The glow and circuit become static after the transition. On Android 7+
+only the light pulses use a separate 264 × 182 transparent surface, slowing
+after 5.5 seconds. Android 6 and devices without a working surface use a
+small regular View. Hidden, parked, disconnected and power-saving states
+have no continuous animation. The app also respects disabled system animations.
+
+## Direct applications
+
+**Настройки** controls only which installed applications connect directly.
+**Готовые исключения** starts enabled and uses the exact 132-package union
+of `BANKING` and `OTHER` in Nova Android's `RussianDirectApps.kt`.
+The four explicit exclusions are absent. A unit test pins the sorted
+package digest. Package names are case-sensitive for routing. Shared Android
+UIDs move as one group. An override survives replacement and reinstallation.
+Turning off the preset keeps independent manual selections.
+
+The normal view contains user apps. **Системные** selects system apps only,
+including updated system packages. Case-insensitive search matches the local
+label, package name, signing organization when available, and offline
+publisher synonyms. Android provides no universal store publisher field.
+Signer metadata and search synonyms are discovery hints only.
+
+The inventory runs on a background-priority thread. On the first load,
+installed IDs and UIDs are ready for routing before label and signer work
+finishes. Private no-backup storage holds the atomic index. Icons load for
+visible rows on a separate low-priority worker with a 4 MiB memory limit.
+On API 26+ the [package change counter](https://developer.android.com/reference/android/content/pm/PackageManager#getChangedPackages(int))
+is valid only within a boot. A reboot or an older Android version requires
+an inventory comparison. An unchanged row keeps its cached metadata.
+Locale changes refresh labels. Package events handle live installations.
+No polling timer or remote app inventory service is used.
+
+Android requires a replacement interface for [per-app list changes](https://developer.android.com/develop/connectivity/vpn#per-app).
+With an active VPN, switching rows saves each preference immediately and
+applies the final set once when leaving settings. Returning to the original
+set causes no interface change. A new install still uses the active rules
+while editing. The same service and Go transport own the replacement,
+but Android can terminate open app sockets when it changes the VPN network.
+New connections then use the updated routes.
+
+The manifest requests broad package visibility to include non-launchable
+and system apps. Inventory data stays on the device. Review [Google Play's
+visibility rules](https://support.google.com/googleplay/android-developer/answer/10158779?hl=en)
+before any public submission.
+
+The [test report](../pilot/TESTING.md) distinguishes handset results,
+on-device simulated losses and historical lab checks.
+
+## Catalog and recovery
+
+The release includes a public verification key and an initial signed
+directory. A valid FREE binding is still required by the server.
+The app supports a [signed DNS catalog](../pilot/README.md#signed-free-server-catalog)
+and older signed JSON profiles. Discovery and verified server mirrors run
+internally. The app never presents a server list, transport selector or
+profile details in its normal UI. No update may replace a pinned trust
+root or move the stored revision backwards.
+
+The service checks while active, normally every six hours or halfway to
+expiry if sooner, with a one-minute minimum delay. Failed background
+checks normally retry after 15 minutes. Persistent recovery can trigger
+an earlier check at most once per minute. Handler callbacks do not wake
+a sleeping phone. A failed check cannot extend validity. After expiry
+the separately enrolled root can verify a higher DNS revision. The phone
+also stores bounded address hints for previously authenticated gateways
+under its own no-backup directory. They never bypass certificate checks.

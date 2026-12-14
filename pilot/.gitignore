@@ -1,0 +1,10 @@
+/bin/
+*.test
+*.exe
+*.aar
+*.pem
+*.key
+*.der
+*.profile
+*.p12
+*.jks

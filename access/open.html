@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex,nofollow">
+<title>Вернуться в Exit.host</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;display:grid;place-items:center;min-height:100vh;min-height:100svh;background:radial-gradient(ellipse at 42% 25%,#16473f 0,transparent 58%),#081e26;color:#f3fff9;font-family:system-ui,sans-serif}
+main{max-width:27rem;padding:2rem;text-align:center}
+b{font-size:1.75rem;letter-spacing:-.04em}
+i{display:inline-block;width:1em;height:1.2em;vertical-align:-.23em;border:.13em solid #bdfcd6;box-shadow:0 0 1.4em #99ffd459,inset 0 0 .4em #96ffd649;border-radius:50%;transform:rotate(26deg);margin-right:.45em}
+h1{font-size:1.6rem;letter-spacing:-.03em;margin:2.6rem 0 1rem}
+p{line-height:1.55;color:#b7d4cf;margin-bottom:1.6rem}
+a{display:block;color:#09362c;background:#beefd0;border-radius:2rem;padding:1rem;text-decoration:none;font-weight:650}
+a[hidden]{display:none}
+small{display:block;margin-top:1.7rem;color:#a6c8c0;line-height:1.5}
+</style>
+<main>
+  <b><i></i>exit.host</b>
+  <h1>Вход в приложение</h1>
+  <p id="note">Откройте Exit.host и начните вход через Telegram на этом устройстве.</p>
+  <a id="open" hidden rel="noreferrer">Вернуться в Exit.host</a>
+  <small>Никому не пересылайте личную ссылку для входа.</small>
+</main>
+<script>
+(() => {
+  const receipt = location.hash.slice(1);
+  history.replaceState(null, "", "/open");
+  if (!/^[A-Za-z0-9_-]{32}\.[A-Za-z0-9_-]{32}$/.test(receipt)) return;
+  const button = document.getElementById("open");
+  button.href = "intent://exit.host/open#Intent;scheme=https;package=host.exit;S.return=" + receipt + ";end";
+  button.hidden = false;
+  document.getElementById("note").textContent =
+    "Подтвердите аккаунт в приложении. Если кнопка не сработает, откройте ссылку из чата с ботом во внешнем браузере.";
+})();
+</script>
+</html>
