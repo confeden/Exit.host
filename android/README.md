@@ -72,6 +72,32 @@ before any public submission.
 The [test report](../pilot/TESTING.md) distinguishes handset results,
 on-device simulated losses and historical lab checks.
 
+## App updates
+
+Install the first version with in-app updates from the
+[Android download](https://exit.host/android) or [GitHub Releases](https://github.com/confeden/Exit.host/releases/latest).
+From 0.5.0 on, **Обновить приложение** appears on Home when a newer signed
+release is available. If notifications are enabled, a quiet notification
+can also start the update. Only a tap starts the APK download.
+
+One persisted, network-constrained Android job requests a check every
+three hours. Opening Home can catch up on a missed check. Android can delay
+jobs during sleep, after a force stop or under manufacturer restrictions.
+There is no exact alarm, permanent update service or hard delivery deadline.
+The release asset and Nova catalog alternate as the first source. The
+GitHub API is the last fallback. A check sends no account or app inventory.
+
+The installed signing certificate verifies a copy of the same signed
+record in each source. It binds the package, version code, version name,
+length and SHA-256 digest. The app builds download URLs locally and accepts
+only HTTPS redirects to known distribution hosts. It can resume a partial
+transfer from the other source. Before handing the APK to Android it checks
+the whole file, a higher version code, the package and its signer.
+Android may ask the user to allow installs from Exit.host or confirm the
+installation. Replacing the app interrupts a running connection. The app
+can request reconnection after a recent in-app update if the connection
+was active and permission is still available.
+
 ## Catalog and recovery
 
 The release includes a public verification key and an initial signed

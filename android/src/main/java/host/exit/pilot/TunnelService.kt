@@ -210,7 +210,11 @@ class TunnelService : VpnService() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == STOP) { shutdown(); return START_NOT_STICKY }
+        if (intent?.action == STOP) {
+            updates.prefs.edit().remove("reconnect").apply()
+            shutdown()
+            return START_NOT_STICKY
+        }
         if (stopping) return START_NOT_STICKY
         if (!watchingApps && packageName == "host.exit" && AccessApi.tier(this) !in listOf("FREE","PAID")) {
             stopSelf()
@@ -576,6 +580,7 @@ class TunnelService : VpnService() {
     }
 
     override fun onRevoke() {
+        updates.prefs.edit().remove("reconnect").apply()
         revoked = true
         shutdown()
     }

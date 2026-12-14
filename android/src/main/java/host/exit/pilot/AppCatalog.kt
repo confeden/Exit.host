@@ -30,12 +30,9 @@ import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
 
 internal class ExitApp : Application() {
-    lateinit var catalog: AppCatalog
-        private set
-    override fun onCreate() {
-        super.onCreate()
-        catalog = AppCatalog(this)
-    }
+    // A scheduled update check must not enumerate packages or start the icon worker.
+    val catalog by lazy { AppCatalog(this) }
+    val updates by lazy { AppUpdates(this) }
 }
 
 internal val Context.catalog get() = (applicationContext as ExitApp).catalog

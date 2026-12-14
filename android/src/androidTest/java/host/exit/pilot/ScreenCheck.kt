@@ -5,6 +5,7 @@ import android.app.Instrumentation
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Rect
 import android.os.Bundle
@@ -16,6 +17,7 @@ import android.widget.Checkable
 import android.widget.EditText
 import android.widget.ListView
 import android.widget.TextView
+import java.security.cert.CertificateFactory
 import java.util.Locale
 import java.util.concurrent.FutureTask
 
@@ -24,9 +26,11 @@ import java.util.concurrent.FutureTask
 class ScreenCheck : Instrumentation() {
     private var resumed: Activity? = null // main thread only
     private var step = "start"
+    private var sourcesOnly = false
 
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
+        sourcesOnly = arguments?.getString("releaseSources") == "true"
         start()
     }
 
@@ -38,6 +42,11 @@ class ScreenCheck : Instrumentation() {
     override fun onStart() {
         val result = Bundle()
         try {
+            if (sourcesOnly) {
+                sources(result)
+                finish(Activity.RESULT_OK,result)
+                return
+            }
             startActivitySync(Intent(targetContext, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
             home(false)
@@ -124,6 +133,31 @@ class ScreenCheck : Instrumentation() {
             result.putString("check","failed at $step (${e.javaClass.simpleName})")
             finish(Activity.RESULT_CANCELED,result)
         }
+    }
+
+    // Explicit field check only. Verify each public source with the installed
+    // release's signer. Do not fetch an APK, create an install session or log a URL.
+    @Suppress("DEPRECATION")
+    private fun sources(result: Bundle) {
+        step = "installed release certificate"
+        val info = targetContext.packageManager.getPackageInfo("host.exit",PackageManager.GET_SIGNATURES)
+        val cert = CertificateFactory.getInstance("X.509").generateCertificate(
+            checkNotNull(info.signatures).single().toByteArray().inputStream())
+        val http = UpdateHttp()
+        val verified = mutableSetOf<String>()
+        for ((key,source) in listOf("github" to UPDATE_FEED,"mirror" to NOVA_FEED,"api" to API_FEED)) {
+            step = key
+            try {
+                val release = http.source(source,cert.publicKey)
+                verified.add(release.record)
+                result.putString(key,release.name + " verified")
+            } catch (e: Exception) {
+                result.putString(key,e.javaClass.simpleName)
+            }
+        }
+        step = "matching release records"
+        check(verified.size == 1)
+        result.putString("check","reachable sources agree")
     }
 
     private fun checkSettings(views: List<View>, list: ListView) {

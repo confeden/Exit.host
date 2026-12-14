@@ -1,7 +1,9 @@
 package host.exit.pilot
 
+import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.net.ConnectivityManager
@@ -27,6 +29,10 @@ class MainActivity : Activity() {
     private lateinit var action: FrameLayout
     private lateinit var actionText: TextView
     private lateinit var access: TextView
+    private lateinit var updateButton: FrameLayout
+    private val updateOffer: (Boolean) -> Unit = { available ->
+        updateButton.visibility = if (available) View.VISIBLE else View.GONE
+    }
     private var needsAccess = false
     private var ready = false
     private var loading = false
@@ -117,6 +123,20 @@ class MainActivity : Activity() {
             focusRing(34)
         }
         body.addView(action, LinearLayout.LayoutParams(if (wide) -1 else maxWidth,dp(62)))
+        updateButton = button().apply {
+            visibility = View.GONE
+            contentDescription = "Обновить приложение"
+            background = tappable(shape(0x193fd4ac,24,0x6976d6bc),24)
+            addView(label("Обновить приложение",15f,mint,true).apply {
+                gravity = Gravity.CENTER
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            },FrameLayout.LayoutParams(-1,-1))
+            setOnClickListener { startActivity(Intent(this@MainActivity,UpdateActivity::class.java)) }
+            focusRing(24)
+        }
+        body.addView(updateButton,LinearLayout.LayoutParams(if (wide) -1 else maxWidth,dp(48)).apply {
+            topMargin = dp(12)
+        })
         space(1.33f, if (compact) 10 else 20)
         val settings = button().apply {
             contentDescription = "Настройки"
@@ -150,6 +170,7 @@ class MainActivity : Activity() {
         updateAccount()
         render(Session.state)
         catalog.checkForChanges()
+        updates.observe(updateOffer)
         loadEnrollment()
     }
 
@@ -165,9 +186,27 @@ class MainActivity : Activity() {
 
     override fun onStop() {
         started = false
+        updates.remove(updateOffer)
         Session.observer = null
         portal.foreground(false)
         super.onStop()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) offerNotifications()
+    }
+
+    private fun offerNotifications() {
+        if (Build.VERSION.SDK_INT < 33 || packageName != "host.exit" || !started ||
+            !hasWindowFocus() || Session.state.phase != "online" ||
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
+        // Ask once, with a working connection. Declining never blocks access,
+        // the in-app button or a future user-initiated installation.
+        val prefs = updates.prefs
+        if (prefs.getBoolean("asked_notifications",false)) return
+        prefs.edit().putBoolean("asked_notifications",true).apply()
+        requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS),12)
     }
 
     override fun onDestroy() {
@@ -246,6 +285,7 @@ class MainActivity : Activity() {
             }
             status.setTextColor(if (online) mint else bright)
             portal.state(phase)
+            if (online) offerNotifications()
         }
         val caption = if (running) "Отключить" else if (loaded && !ready && !needsAccess) "Повторить" else "Подключить"
         if (lastRunning != running || action.contentDescription != caption) {
