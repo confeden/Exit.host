@@ -1,21 +1,48 @@
-MIT License
+Exit.host Source Review License 1.0
+Copyright (c) 2026 Brent. All rights reserved.
 
-Copyright (c) 2026 Brent
+1. Scope
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+These terms apply to the original source code and accompanying materials
+published by the copyright holder under this license (the "Materials").
+Third-party components remain subject to their own licenses. The terms of
+any separately distributed application or service are independent of these
+terms.
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+2. Permission to review
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+You may view, read and privately analyze the Materials, including for
+security and interoperability review. You may make a private, unmodified
+copy only as reasonably necessary for that review. Keep all copyright and
+license notices with that copy. You may discuss your findings in your own
+words. This permission is worldwide, non-exclusive, non-transferable and
+royalty-free.
+
+3. Rights reserved
+
+Except as expressly permitted above, the copyright holder's prior written
+permission is required to modify, adapt, translate, create derivative works
+from, build, run, deploy, publish, distribute, sublicense, sell or otherwise
+exploit the Materials, in whole or in part. This includes incorporating
+them into another project, product or service, whether commercial or free.
+
+No permission is granted to collect or use the Materials, or representations
+derived from them, in a dataset for training, pretraining, fine-tuning,
+distilling or otherwise developing or improving artificial intelligence or
+machine learning models. Such uses require prior written permission from
+the copyright holder. All applicable rights to opt out of text and data
+mining for those purposes are expressly reserved.
+
+4. Existing rights
+
+Nothing in this license limits rights that cannot be restricted under
+applicable law or rights separately granted under the terms of a hosting
+platform, including GitHub's Terms of Service. No trademark or patent
+license is granted. Permission under this license ends if you breach it.
+
+5. Disclaimer
+
+To the fullest extent allowed by law, the Materials are provided "as is",
+without warranty of any kind, express or implied. The copyright holder is
+not liable for any claim, loss or damage arising from the Materials or
+their use.
