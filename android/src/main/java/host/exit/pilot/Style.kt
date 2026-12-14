@@ -161,7 +161,7 @@ internal class Sky(context: Context) : View(context) {
     }
 }
 
-internal enum class Glyph { POWER, SETTINGS, BACK, SEARCH, CLEAR }
+internal enum class Glyph { POWER, SETTINGS, BACK, SEARCH, CLEAR, BATTERY, NEXT, HEART, SEND }
 
 internal class Symbol(private val kind: Glyph, private val side: Int, tint: Int) : Drawable() {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -171,7 +171,27 @@ internal class Symbol(private val kind: Glyph, private val side: Int, tint: Int)
         strokeJoin = Paint.Join.ROUND
         color = tint
     }
-    private val gear = Path().apply {
+    private val outline = Path().apply {
+        when (kind) {
+            Glyph.BATTERY -> {
+                moveTo(12f,8.5f); lineTo(9f,12f); lineTo(13f,12f); lineTo(10f,15.5f)
+            }
+            Glyph.HEART -> {
+                moveTo(12f,20.5f)
+                cubicTo(9f,18f,2.4f,13.8f,2.4f,8.8f)
+                cubicTo(2.4f,3.4f,9f,1.8f,12f,6.7f)
+                cubicTo(15f,1.8f,21.6f,3.4f,21.6f,8.8f)
+                cubicTo(21.6f,13.8f,15f,18f,12f,20.5f)
+                close()
+            }
+            Glyph.SEND -> {
+                moveTo(2f,11.3f); lineTo(21.5f,3f); lineTo(18.5f,21f)
+                lineTo(9.3f,14f); lineTo(15.8f,8.4f); lineTo(7.5f,13.3f)
+                close()
+            }
+            else -> Unit
+        }
+        if (kind != Glyph.SETTINGS) return@apply
         moveTo(10f, 2.4f)
         lineTo(14f, 2.4f)
         lineTo(14.55f, 4.65f)
@@ -206,7 +226,7 @@ internal class Symbol(private val kind: Glyph, private val side: Int, tint: Int)
         canvas.scale(bounds.width() / 24f, bounds.height() / 24f)
         when (kind) {
             Glyph.SETTINGS -> {
-                canvas.drawPath(gear, paint)
+                canvas.drawPath(outline, paint)
                 canvas.drawCircle(12f,12f,3.35f,paint)
             }
             Glyph.POWER -> {
@@ -225,6 +245,16 @@ internal class Symbol(private val kind: Glyph, private val side: Int, tint: Int)
                 canvas.drawLine(6f,6f,18f,18f,paint)
                 canvas.drawLine(18f,6f,6f,18f,paint)
             }
+            Glyph.BATTERY -> {
+                canvas.drawRoundRect(2f,5.5f,20f,18.5f,3.5f,3.5f,paint)
+                canvas.drawLine(22.5f,10f,22.5f,14f,paint)
+                canvas.drawPath(outline,paint)
+            }
+            Glyph.NEXT -> {
+                canvas.drawLine(9.5f,5f,16.5f,12f,paint)
+                canvas.drawLine(16.5f,12f,9.5f,19f,paint)
+            }
+            Glyph.HEART, Glyph.SEND -> canvas.drawPath(outline,paint)
         }
         canvas.restore()
     }

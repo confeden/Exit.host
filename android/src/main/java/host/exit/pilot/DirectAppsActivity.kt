@@ -30,6 +30,7 @@ import android.widget.Switch
 import android.widget.TextView
 
 class DirectAppsActivity : Activity() {
+    private lateinit var actions: SettingsActions
     private lateinit var query: EditText
     private lateinit var preset: Option
     private lateinit var system: Option
@@ -69,6 +70,7 @@ class DirectAppsActivity : Activity() {
         firstVisible = state?.getInt("position") ?: 0
         firstTop = state?.getInt("offset") ?: 0
         val compact = resources.configuration.screenHeightDp < 540
+        val sideBySide = compact && resources.configuration.screenWidthDp >= 540
         val root = FrameLayout(this).apply {
             background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
                 intArrayOf(0xff103036.toInt(),0xff091f25.toInt()))
@@ -92,6 +94,30 @@ class DirectAppsActivity : Activity() {
             setPadding(dp(48),0,dp(48),0)
         },FrameLayout.LayoutParams(-1,-1))
         body.addView(bar,LinearLayout.LayoutParams(-1,dp(if (compact) 52 else 62)))
+
+        actions = SettingsActions(this)
+        val controls = LinearLayout(this).apply {
+            orientation = if (sideBySide) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        body.addView(controls,LinearLayout.LayoutParams(-1,-2).apply { topMargin = dp(if (compact) 2 else 9) })
+        controls.addView(actions.battery(compact),if (sideBySide) LinearLayout.LayoutParams(0,-2,1.08f)
+            else LinearLayout.LayoutParams(-1,-2))
+        description = label("",14f,muted).apply { setLineSpacing(dp(2).toFloat(),1f) }
+        if (!compact) controls.addView(description,LinearLayout.LayoutParams(-1,-2).apply {
+            topMargin = dp(18); bottomMargin = dp(10)
+        })
+        preset = Option(this).apply {
+            heading("Готовые исключения",if (compact) null else "Банки, карты, госуслуги и другие",
+                if (compact) 14f else 16f)
+            isEnabled = false
+            background = tappable(shape(0x193fd4ac,18,0x2d76d6bc),18)
+            setPadding(dp(15),dp(if (compact) 5 else 12),dp(13),dp(if (compact) 5 else 12))
+            setOnClickListener { catalog.toggleAutomatic() }
+        }
+        controls.addView(preset,if (sideBySide) LinearLayout.LayoutParams(0,-2,1f).apply {
+            marginStart = dp(10)
+        } else LinearLayout.LayoutParams(-1,-2).apply { if (compact) topMargin = dp(4) })
 
         val searchBox = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
@@ -130,30 +156,16 @@ class DirectAppsActivity : Activity() {
             setOnClickListener { query.text.clear(); query.requestFocus() }
         }
         searchBox.addView(clear,LinearLayout.LayoutParams(dp(43),dp(43)))
-        body.addView(searchBox,LinearLayout.LayoutParams(-1,dp(52)).apply { topMargin = dp(if (compact) 3 else 14) })
-
-        description = label("",15f,muted).apply {
-            minLines = 2
-            setLineSpacing(dp(2).toFloat(),1f)
-        }
-        if (!compact) body.addView(description,LinearLayout.LayoutParams(-1,-2).apply {
-            topMargin = dp(18); bottomMargin = dp(12)
+        body.addView(searchBox,LinearLayout.LayoutParams(-1,dp(if (compact) 48 else 52)).apply {
+            topMargin = dp(if (compact) 6 else 12)
         })
-        preset = Option(this).apply {
-            heading("Готовые исключения",if (compact) null else "Банки, карты, госуслуги и другие")
-            isEnabled = false
-            background = tappable(shape(0x193fd4ac,20,0x2d76d6bc),20)
-            setPadding(dp(15),dp(if (compact) 5 else 13),dp(13),dp(if (compact) 5 else 13))
-            setOnClickListener { catalog.toggleAutomatic() }
-        }
-        body.addView(preset,LinearLayout.LayoutParams(-1,-2).apply { if (compact) topMargin=dp(5) })
         val filters = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
         }
         count = label("Напрямую",14f,mint,true)
         filters.addView(count,LinearLayout.LayoutParams(0,-2,1f))
         system = Option(this).apply {
-            heading("Системные",null,14f)
+            heading("Системные",null,14f,stretch = false)
             isChecked = systemOnly
             setPadding(dp(10),0,dp(1),0)
             setOnClickListener {
@@ -164,7 +176,7 @@ class DirectAppsActivity : Activity() {
             }
         }
         filters.addView(system,LinearLayout.LayoutParams(-2,-2))
-        body.addView(filters,LinearLayout.LayoutParams(-1,dp(if (compact) 48 else 60)))
+        body.addView(filters,LinearLayout.LayoutParams(-1,dp(if (compact) 48 else 54)))
         val area = FrameLayout(this)
         adapter = Apps()
         list = ListView(this).apply {
@@ -185,6 +197,8 @@ class DirectAppsActivity : Activity() {
         area.addView(empty,FrameLayout.LayoutParams(-1,-1))
         list.emptyView = empty
         body.addView(area,LinearLayout.LayoutParams(-1,0,1f))
+        val footer = actions.footer()
+        body.addView(footer,LinearLayout.LayoutParams(-1,-2))
         query.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
@@ -196,9 +210,11 @@ class DirectAppsActivity : Activity() {
         })
         prepare(root) { visible ->
             val show = if (visible) View.GONE else View.VISIBLE
-            preset.visibility = show
-            description.visibility = show
-            if (compact) bar.visibility = show
+            controls.visibility = show
+            if (compact) {
+                bar.visibility = show
+                footer.visibility = show
+            }
         }
     }
 
@@ -219,8 +235,8 @@ class DirectAppsActivity : Activity() {
         }
         val chosen = adapter.items.count { it.id in selection.direct }
         count.text = getString(R.string.direct_count, chosen, adapter.items.size)
-        description.text = if (selection.pending) "Изменения применятся, когда вы выйдете из настроек."
-            else "Выберите приложения, которые будут работать напрямую."
+        description.text = if (selection.pending) "Изменения применятся при выходе из настроек."
+            else "Выбранные приложения работают напрямую."
         empty.text = when {
             query.text.isNotBlank() -> "Ничего не найдено"
             systemOnly -> "Нет системных приложений"
@@ -233,6 +249,11 @@ class DirectAppsActivity : Activity() {
         super.onStart()
         if (Session.state.running) catalog.beginEditing()
         catalog.observe(onApps)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        actions.refreshBattery()
     }
 
     override fun onStop() {
@@ -310,7 +331,7 @@ private open class Option(c: Context) : LinearLayout(c), Checkable {
         focusRing(16)
     }
 
-    fun heading(name: String, description: String?, size: Float = 16f) {
+    fun heading(name: String, description: String?, size: Float = 16f, stretch: Boolean = true) {
         val words = LinearLayout(context).apply {
             orientation = VERTICAL
             addView(context.label(name,size,bright,true))
@@ -318,8 +339,8 @@ private open class Option(c: Context) : LinearLayout(c), Checkable {
                 LayoutParams(-1,-2).apply { topMargin=context.dp(4) })
         }
         contentDescription = name
-        addView(words,0,LayoutParams(if (description == null) -2 else 0,-2,
-            if (description == null) 0f else 1f).apply { marginEnd = context.dp(10) })
+        addView(words,0,LayoutParams(if (stretch) 0 else -2,-2,
+            if (stretch) 1f else 0f).apply { marginEnd = context.dp(10) })
     }
 
     override fun isChecked() = indicator.on

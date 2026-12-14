@@ -1,6 +1,6 @@
 # Exit.host
 
-[Download for Android](https://exit.host/android) · [Get FREE in Nova](https://t.me/nova_txt/573734/732301) · [Discussion](https://t.me/nova_txt/573734)
+[Download for Android](https://exit.host/android) · [Nova downloads](https://nova.gratis/download/#exit-host) · [Get FREE in Nova](https://t.me/nova_txt/573734/732301) · [Discussion](https://t.me/nova_txt/573734)
 
 Exit.host is an Android connectivity app in public testing. FREE stays
 with your Telegram account and supports up to five linked devices.

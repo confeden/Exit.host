@@ -3,10 +3,12 @@ package host.exit.pilot
 import android.app.Activity
 import android.app.Instrumentation
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.graphics.Rect
 import android.os.Bundle
+import android.os.PatternMatcher
 import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
@@ -73,9 +75,20 @@ class ScreenCheck : Instrumentation() {
                 check(!(system as Checkable).isChecked)
                 check((0 until list.count).none { list.item(it).system })
                 check(views.filterIsInstance<EditText>().single().fullyVisible())
+                checkSettings(views,list)
                 result.putInt("userApps",list.count)
-                system.performClick()
+                list.setSelection(list.count-1)
+                true
             }
+            await("pinned settings links") { views ->
+                val list = views.list() ?: return@await false
+                if (list.lastVisiblePosition != list.count-1) return@await false
+                checkSettings(views,list)
+                views.named("Системные")?.performClick() == true
+            }
+            checkLink("Благодарности","nova.gratis","/donate/")
+            checkLink("Telegram","t.me","/nova_txt/573734")
+            result.putString("settings","battery, pinned links and destinations passed")
             var search = ""
             await("system apps") { views ->
                 val list = views.list() ?: return@await false
@@ -91,6 +104,7 @@ class ScreenCheck : Instrumentation() {
                 await("restore search and system filter") { views ->
                     val list = views.list() ?: return@await false
                     if (list.childCount == 0 || !list.getChildAt(0).fullyVisible()) return@await false
+                    checkSettings(views,list)
                     check((views.named("Системные") as Checkable).isChecked)
                     check(views.filterIsInstance<EditText>().single().text.toString() == search)
                     check((0 until list.count).all { list.item(it).system })
@@ -112,7 +126,42 @@ class ScreenCheck : Instrumentation() {
         }
     }
 
+    private fun checkSettings(views: List<View>, list: ListView) {
+        fun text(value: String) = views.filterIsInstance<TextView>().single { it.text.toString() == value }
+        val battery = text("Энергосбережение")
+        val search = views.filterIsInstance<EditText>().single()
+        check(battery.fullyVisible() && battery.onScreen().bottom <= search.onScreen().top)
+        val batteryButton = battery.parent.parent as View
+        check(batteryButton.isClickable && batteryButton.isFocusable)
+        for (link in listOf(text("Благодарности"),text("Telegram"))) {
+            check(link.fullyVisible() && link.isClickable && link.isFocusable)
+            check(link.onScreen().top >= list.onScreen().bottom)
+        }
+    }
+
+    // Intercept the exact public URL. Never open a personal browser or Telegram in the test.
+    private fun checkLink(label: String, host: String, path: String) {
+        val filter = IntentFilter(Intent.ACTION_VIEW).apply {
+            addCategory(Intent.CATEGORY_BROWSABLE)
+            addDataScheme("https")
+            addDataAuthority(host,null)
+            addDataPath(path,PatternMatcher.PATTERN_LITERAL)
+        }
+        val monitor = addMonitor(filter,null,true)
+        try {
+            await("link $label") { views ->
+                views.filterIsInstance<TextView>().single { it.text.toString() == label }.performClick()
+            }
+            check(monitor.hits == 1)
+        } finally {
+            removeMonitor(monitor)
+        }
+    }
+
     private fun rotate(wide: Boolean) {
+        // Android 16 can ignore app orientation requests on large displays.
+        if (android.os.Build.VERSION.SDK_INT >= 36 &&
+            targetContext.resources.configuration.smallestScreenWidthDp >= 600) return
         val orientation = if (wide) Configuration.ORIENTATION_LANDSCAPE else Configuration.ORIENTATION_PORTRAIT
         val requested = if (wide) ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         await("rotate $wide") {

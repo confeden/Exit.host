@@ -16,9 +16,23 @@ after 5.5 seconds. Android 6 and devices without a working surface use a
 small regular View. Hidden, parked, disconnected and power-saving states
 have no continuous animation. The app also respects disabled system animations.
 
-## Direct applications
+## Settings
 
-**Настройки** controls only which installed applications connect directly.
+The first row opens the system battery controls for Exit.host only after
+a tap. HyperOS can expose a separate activity control even when Android
+reports that battery optimization is active. The app checks for the system
+handler and explains which setting to choose. It never infers the vendor
+setting from the Android allowlist, device brand, or a previous tap.
+On Android One and stock Android, returning from the system screen refreshes
+the allowlist status. The user can leave all system defaults in place.
+
+The fixed footer opens [Благодарности](https://nova.gratis/donate/) and
+the [Telegram discussion](https://t.me/nova_txt/573734). No network request
+is made for these links until the user selects one.
+
+### Direct applications
+
+Below battery settings, select which installed applications connect directly.
 **Готовые исключения** starts enabled and uses the exact 132-package union
 of `BANKING` and `OTHER` in Nova Android's `RussianDirectApps.kt`.
 The four explicit exclusions are absent. A unit test pins the sorted
