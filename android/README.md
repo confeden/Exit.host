@@ -76,7 +76,9 @@ on-device simulated losses and historical lab checks.
 
 Install the first version with in-app updates from the
 [Android download](https://exit.host/android) or [GitHub Releases](https://github.com/confeden/Exit.host/releases/latest).
-From 0.5.0 on, **Обновить приложение** appears on Home when a newer signed
+Use 0.5.1 or later. Some Android versions do not return APK signing details
+to the updater in 0.5.0. If affected, install the current APK over it once.
+**Обновить приложение** appears on Home when a newer signed
 release is available. If notifications are enabled, a quiet notification
 can also start the update. Only a tap starts the APK download.
 

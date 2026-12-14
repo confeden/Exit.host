@@ -71,11 +71,21 @@ internal class AppUpdates(val app: Application) {
         return requireNotNull(signatures?.singleOrNull()).toByteArray()
     }
 
+    // Some releases of Android (including 9 and 13) skip archive certificate
+    // collection unless the legacy flag is also set. Still require the current
+    // signer, never the legacy signing history, whenever SigningInfo exists.
+    @Suppress("DEPRECATION")
+    fun verifyPackage(file: File, release: UpdateRelease, existing: PackageInfo) {
+        val archiveFlags = signingFlags or PackageManager.GET_SIGNATURES
+        val update = requireNotNull(pm.getPackageArchiveInfo(file.absolutePath,archiveFlags))
+        require(existing.packageName == "host.exit" && update.packageName == existing.packageName)
+        require(code(update) == release.code && update.versionName == release.name)
+        require(signer(update).contentEquals(signer(existing)))
+    }
+
     fun validateArchive(file: File, release: UpdateRelease) {
-        val update = requireNotNull(pm.getPackageArchiveInfo(file.absolutePath,signingFlags))
-        require(app.packageName == "host.exit" && update.packageName == app.packageName)
-        require(code(update) == release.code && code(update) > version && update.versionName == release.name)
-        require(signer(update).contentEquals(signer(installed)))
+        require(app.packageName == "host.exit" && release.code > version)
+        verifyPackage(file,release,installed)
     }
 
     fun cached(): UpdateRelease? {

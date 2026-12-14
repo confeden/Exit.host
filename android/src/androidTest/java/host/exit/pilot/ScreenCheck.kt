@@ -8,6 +8,7 @@ import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Rect
+import android.os.Build
 import android.os.Bundle
 import android.os.PatternMatcher
 import android.os.SystemClock
@@ -27,10 +28,12 @@ class ScreenCheck : Instrumentation() {
     private var resumed: Activity? = null // main thread only
     private var step = "start"
     private var sourcesOnly = false
+    private var archiveCheck = false
 
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
         sourcesOnly = arguments?.getString("releaseSources") == "true"
+        archiveCheck = arguments?.getString("releaseArchive") == "true"
         start()
     }
 
@@ -42,7 +45,7 @@ class ScreenCheck : Instrumentation() {
     override fun onStart() {
         val result = Bundle()
         try {
-            if (sourcesOnly) {
+            if (sourcesOnly || archiveCheck) {
                 sources(result)
                 finish(Activity.RESULT_OK,result)
                 return
@@ -136,13 +139,17 @@ class ScreenCheck : Instrumentation() {
     }
 
     // Explicit field check only. Verify each public source with the installed
-    // release's signer. Do not fetch an APK, create an install session or log a URL.
+    // release's signer. Only releaseArchive downloads the APK. Neither option
+    // creates an installation session or logs a URL.
     @Suppress("DEPRECATION")
     private fun sources(result: Bundle) {
         step = "installed release certificate"
-        val info = targetContext.packageManager.getPackageInfo("host.exit",PackageManager.GET_SIGNATURES)
+        val flags = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES
+            else PackageManager.GET_SIGNATURES
+        val info = targetContext.packageManager.getPackageInfo("host.exit",flags)
+        val signatures = if (Build.VERSION.SDK_INT >= 28) info.signingInfo?.apkContentsSigners else info.signatures
         val cert = CertificateFactory.getInstance("X.509").generateCertificate(
-            checkNotNull(info.signatures).single().toByteArray().inputStream())
+            checkNotNull(signatures).single().toByteArray().inputStream())
         val http = UpdateHttp()
         val verified = mutableSetOf<String>()
         for ((key,source) in listOf("github" to UPDATE_FEED,"mirror" to NOVA_FEED,"api" to API_FEED)) {
@@ -158,6 +165,20 @@ class ScreenCheck : Instrumentation() {
         step = "matching release records"
         check(verified.size == 1)
         result.putString("check","reachable sources agree")
+        if (!archiveCheck) return
+        step = "signed release download"
+        val release = UpdateRelease.verify(verified.single(),cert.publicKey)
+        val file = java.io.File(targetContext.cacheDir,"archive-check.apk")
+        try {
+            http.download(release,file) {}
+            check(release.matches(file))
+            result.putString("download",release.name + " digest verified")
+            step = "Android archive metadata"
+            targetContext.updates.verifyPackage(file,release,info)
+            result.putString("archive","package, version and current signer verified")
+        } finally {
+            if (file.exists()) check(file.delete())
+        }
     }
 
     private fun checkSettings(views: List<View>, list: ListView) {

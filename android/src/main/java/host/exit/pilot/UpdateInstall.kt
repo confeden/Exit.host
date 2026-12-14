@@ -83,7 +83,16 @@ internal class UpdateInstall(private val updates: AppUpdates) {
                     }
                 }
                 if (http.stopped) return@execute
-                updates.validateArchive(file,release)
+                try {
+                    updates.validateArchive(file,release)
+                } catch (e: Exception) {
+                    Log.w("ExitUpdate","Archive validation failed: " + e.javaClass.simpleName)
+                    main.post {
+                        if (transfer === http && !http.stopped)
+                            change(InstallStage.RETRY,"Не удалось проверить приложение. Установка остановлена.")
+                    }
+                    return@execute
+                }
                 main.post {
                     if (transfer !== http || http.stopped) return@post
                     candidate = release to file
@@ -91,7 +100,7 @@ internal class UpdateInstall(private val updates: AppUpdates) {
                 }
             } catch (e: Exception) {
                 if (http.stopped) return@execute
-                Log.w("ExitUpdate","Download or verification failed: " + e.javaClass.simpleName)
+                Log.w("ExitUpdate","Download failed: " + e.javaClass.simpleName)
                 main.post {
                     if (transfer === http && !http.stopped)
                         change(InstallStage.RETRY,"Не удалось получить обновление. Проверьте сеть и свободное место.")

@@ -13,7 +13,7 @@ declared version. Device and TV firmware compatibility varies. The app
 can keep selected applications on their usual connection. The app list
 and routing preferences stay on the device.
 
-Install 0.5.0 or later over an older copy once. Future releases appear
+Install 0.5.1 or later over an older copy once. Future releases appear
 on the home screen as **Обновить приложение**. Downloads start only on a
 tap. Android may ask for installation permission or confirmation.
 See [how updates are checked](android/README.md#app-updates) and the
