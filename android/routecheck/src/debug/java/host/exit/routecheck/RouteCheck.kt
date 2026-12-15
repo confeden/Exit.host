@@ -36,9 +36,10 @@ class RouteCheck : Instrumentation() {
         val result = Bundle()
         try {
             manager = targetContext.getSystemService(ConnectivityManager::class.java)
-            check(phase in listOf("outside", "inside", "stream", "reconfigure", "blocked"))
+            val live = phase == "resume" || phase == "replacement"
+            check(live || phase in listOf("outside", "inside", "stream", "reconfigure", "blocked"))
             val vpn = phase != "outside"
-            val initial = network(vpn)
+            val initial = if (phase == "replacement") awaitReplacement(result) else network(vpn)
             val prefs = targetContext.getSharedPreferences("checks", Context.MODE_PRIVATE)
             if (phase == "blocked") {
                 step = "baseline"
@@ -55,10 +56,11 @@ class RouteCheck : Instrumentation() {
             } else {
                 step = "system-dns"
                 val resolved = InetAddress.getAllByName("example.com").first { it is Inet4Address }
+                if (live) result.putLong("dnsAtMs", System.currentTimeMillis())
                 step = "reference-tcp"
-                // Use the exact same literal before, during and after a loss.
-                // The independent Android lookup above still has to work.
-                val ip = if (vpn) InetAddress.getByName(checkNotNull(prefs.getString("baseline", null)))
+                // A live update starts inside the tunnel, without an outside
+                // baseline or the lab echo server. Lab phases keep the same IP.
+                val ip = if (vpn && !live) InetAddress.getByName(checkNotNull(prefs.getString("baseline", null)))
                     else resolved
                 Socket().use { it.connect(InetSocketAddress(ip, 443), 6000) }
                 if (!vpn) check(prefs.edit().putString("baseline", ip.hostAddress).commit())
@@ -74,7 +76,8 @@ class RouteCheck : Instrumentation() {
                 } finally {
                     web.disconnect()
                 }
-                if (vpn) echo(initial, result)
+                if (live) result.putLong("httpsAtMs", System.currentTimeMillis())
+                else if (vpn) echo(initial, result)
             }
             val last = network(vpn)
             if (phase != "reconfigure") check(last == initial)
@@ -84,6 +87,26 @@ class RouteCheck : Instrumentation() {
             result.putString("check", "$phase failed at $step (${e.javaClass.simpleName})")
             finish(Activity.RESULT_CANCELED, result)
         }
+    }
+
+    // Test only. Wait for a new VPN before sending even the first DNS query.
+    private fun awaitReplacement(result: Bundle): Network {
+        val old = network(true)
+        sendStatus(1, Bundle().apply { putString("flow", "ready") })
+        step = "replacement"
+        val deadline = SystemClock.elapsedRealtime() + 90000
+        while (SystemClock.elapsedRealtime() < deadline) {
+            val next = manager.activeNetwork
+            if (next != null && next != old &&
+                manager.getNetworkCapabilities(next)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) {
+                val initial = network(true)
+                check(initial == next)
+                result.putLong("vpnAtMs", System.currentTimeMillis())
+                return initial
+            }
+            SystemClock.sleep(80)
+        }
+        error("No replacement VPN")
     }
 
     private fun network(vpn: Boolean): Network {

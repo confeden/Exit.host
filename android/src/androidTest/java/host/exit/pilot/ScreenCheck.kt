@@ -7,11 +7,16 @@ import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.PatternMatcher
 import android.os.SystemClock
+import android.view.PixelCopy
+import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Checkable
@@ -20,28 +25,38 @@ import android.widget.ListView
 import android.widget.TextView
 import java.security.cert.CertificateFactory
 import java.util.Locale
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
 
 // Separate instrumentation APK. Run with the pilot stopped on a test phone.
 // Only change the orientation of our activities, never global device settings.
 class ScreenCheck : Instrumentation() {
     private var resumed: Activity? = null // main thread only
+    private var stopped: Activity? = null
     private var step = "start"
     private var sourcesOnly = false
     private var archiveCheck = false
     private var scheduleOnly = false
+    private var portalOnly = false
 
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
         sourcesOnly = arguments?.getString("releaseSources") == "true"
         archiveCheck = arguments?.getString("releaseArchive") == "true"
         scheduleOnly = arguments?.getString("updateSchedule") == "true"
+        portalOnly = arguments?.getString("portalMotion") == "true"
         start()
     }
 
     override fun callActivityOnResume(activity: Activity) {
         super.callActivityOnResume(activity)
         resumed = activity
+    }
+
+    override fun callActivityOnStop(activity: Activity) {
+        super.callActivityOnStop(activity)
+        stopped = activity
     }
 
     override fun onStart() {
@@ -61,6 +76,13 @@ class ScreenCheck : Instrumentation() {
             startActivitySync(Intent(targetContext, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
             home(false)
+            if (portalOnly) {
+                checkPortal(result)
+                finish(Activity.RESULT_OK,result)
+                return
+            }
+            checkHomeHandoff()
+            result.putString("handoff","second Home receives connection status")
             home(true)
             home(false)
             if (AccessApi.cached(targetContext) == null && !AccessApi.awaiting(targetContext)) {
@@ -146,6 +168,76 @@ class ScreenCheck : Instrumentation() {
         }
     }
 
+    // Android can restore Home during package replacement while another
+    // launch is arriving. The previous instance stops after the new one starts.
+    private fun checkHomeHandoff() {
+        lateinit var old: Activity
+        runOnMainSync {
+            old = checkNotNull(resumed)
+            old.startActivity(Intent(old,MainActivity::class.java))
+        }
+        await("second home") { resumed is MainActivity && resumed !== old && stopped === old }
+        Session.post(ViewState("online",running=true))
+        await("status after previous home stopped") { views ->
+            views.named("Отключить") != null && views.filterIsInstance<TextView>().any { it.text == "Подключено" }
+        }
+        Session.post(ViewState())
+        await("second home disconnect") { it.named("Подключить") != null || it.named("Повторить") != null }
+    }
+
+    // Sample just the transparent animation layer. No network or VPN is started.
+    private fun checkPortal(result: Bundle) {
+        check(Build.VERSION.SDK_INT >= 24 && targetContext.packageName == "host.exit.pilot")
+        lateinit var layer: SurfaceView
+        await("portal surface") { views ->
+            layer = views.filterIsInstance<SurfaceView>().singleOrNull() ?: return@await false
+            layer.holder.surface.isValid
+        }
+        fun frame(): IntArray {
+            val bitmap = Bitmap.createBitmap(316,316,Bitmap.Config.ARGB_8888)
+            val done = CountDownLatch(1)
+            var status = -1
+            PixelCopy.request(layer,bitmap,{ code -> status = code; done.countDown() },Handler(Looper.getMainLooper()))
+            check(done.await(2,TimeUnit.SECONDS) && status == PixelCopy.SUCCESS)
+            return IntArray(316*316).also {
+                bitmap.getPixels(it,0,316,0,0,316,316)
+                bitmap.recycle()
+            }
+        }
+        fun compare(open: Boolean) {
+            step = "portal pixels open=$open"
+            val a = frame()
+            SystemClock.sleep(650)
+            val b = frame()
+            var inside = 0
+            var outside = 0
+            for (i in a.indices) {
+                if (a[i] == b[i]) continue
+                val x = i%316-158
+                val y = i/316-158
+                val rr = x*x+y*y
+                if (rr < 90*90) inside++
+                if (rr > 105*105) outside++
+            }
+            check(outside > 60 && if (open) inside > 160 else inside == 0)
+            result.putString(if (open) "open" else "closed","inside=$inside outside=$outside")
+        }
+        SystemClock.sleep(500)
+        compare(false)
+        Session.post(ViewState("connecting",running=true))
+        SystemClock.sleep(1150)
+        Session.post(ViewState("online",running=true))
+        SystemClock.sleep(600)
+        compare(true)
+        SystemClock.sleep(5200)
+        compare(true)
+        Session.post(ViewState("idle",running=true))
+        await("parked portal") { layer.visibility != View.VISIBLE }
+        Session.post(ViewState())
+        await("disconnected portal") { it.named("Подключить") != null }
+        result.putString("check","star flight, orbits and idle passed")
+    }
+
     // Real Android preferences, a synthetic clock and no network or job overrides.
     private fun checkUpdateSchedule() {
         step = "check interrupted update"
@@ -164,6 +256,24 @@ class ScreenCheck : Instrumentation() {
             check(prefs.updateDue(now+1+15*60*1000,false))
             check(prefs.edit().putLong("success",now+1).commit())
             check(!prefs.updateDue(now+1+15*60*1000,false))
+            step = "check one-shot update reconnect"
+            fun pending(exit: String?, resume: Boolean = true) {
+                check(prefs.edit().putLong("started",now).putLong("target",11L)
+                    .putBoolean("reconnect",resume).putString("reconnectExit",exit).commit())
+            }
+            pending("prior")
+            check(prefs.takeReconnect(11,now+3000) == "prior")
+            check(prefs.takeReconnect(11,now+3001) == null)
+            pending(null)
+            check(prefs.takeReconnect(11,now+5000) == "")
+            pending("prior",false)
+            check(prefs.takeReconnect(11,now) == null)
+            pending("prior")
+            check(prefs.takeReconnect(12,now) == null)
+            pending("prior")
+            check(prefs.takeReconnect(11,now-1) == null)
+            pending("prior")
+            check(prefs.takeReconnect(11,now+900001) == null && !prefs.contains("reconnectExit"))
         } finally {
             check(prefs.edit().clear().commit())
         }

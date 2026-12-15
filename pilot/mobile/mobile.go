@@ -200,9 +200,23 @@ type Engine struct {
 	cancel context.CancelFunc
 }
 
+// The update hint can only reorder paths in the freshly verified directory.
+func preferPreviousExit(paths []pilot.Path, id string) {
+	if id == "" {
+		return
+	}
+	for i, path := range paths {
+		if path.ID == id {
+			copy(paths[1:i+1], paths[:i])
+			paths[0] = path
+			return
+		}
+	}
+}
+
 // Start owns a duplicate nonblocking TUN descriptor, including on failure.
 // The service owns the original and keeps it open if the worker fails.
-func Start(fd int32, raw, root, der []byte, region string, floor int64, platform Platform) (*Engine, error) {
+func Start(fd int32, raw, root, der []byte, region string, floor int64, previousExit string, platform Platform) (*Engine, error) {
 	if fd < 0 {
 		return nil, errors.New("invalid interface")
 	}
@@ -222,6 +236,7 @@ func Start(fd int32, raw, root, der []byte, region string, floor int64, platform
 		return nil, err
 	}
 	dial = dial.WithDiscovery()
+	preferPreviousExit(d.Paths, previousExit)
 	client, err := pilot.Start(tun, dial, d, func(s pilot.Status) {
 		b, err := json.Marshal(s)
 		if err != nil {

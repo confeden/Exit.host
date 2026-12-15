@@ -30,6 +30,7 @@ class MainActivity : Activity() {
     private lateinit var actionText: TextView
     private lateinit var access: TextView
     private lateinit var updateButton: FrameLayout
+    private val sessionObserver: (ViewState) -> Unit = ::render
     private val updateOffer: (Boolean) -> Unit = { available ->
         updateButton.visibility = if (available) View.VISIBLE else View.GONE
     }
@@ -41,6 +42,7 @@ class MainActivity : Activity() {
     private var requesting = false
     private var stopping = false
     private var started = false
+    private var displayedTier: String? = null
     private var lastPhase = ""
     private var lastRunning = false
 
@@ -165,7 +167,7 @@ class MainActivity : Activity() {
     override fun onStart() {
         super.onStart()
         started = true
-        Session.observer = ::render
+        Session.observer = sessionObserver
         portal.foreground(true)
         updateAccount()
         render(Session.state)
@@ -174,8 +176,19 @@ class MainActivity : Activity() {
         loadEnrollment()
     }
 
+    override fun onResume() {
+        super.onResume()
+        // A fast Telegram confirmation may resume Home without another onStart.
+        if (displayedTier != AccessApi.tier(this)) {
+            updateAccount()
+            loadEnrollment()
+            render(Session.state)
+        }
+    }
+
     private fun updateAccount() {
-        access.text = when (AccessApi.tier(this)) {
+        displayedTier = AccessApi.tier(this)
+        access.text = when (displayedTier) {
             "FREE" -> "FREE"
             "PAID" -> "PAID"
             "NONE" -> "Доступ"
@@ -187,7 +200,8 @@ class MainActivity : Activity() {
     override fun onStop() {
         started = false
         updates.remove(updateOffer)
-        Session.observer = null
+        // A newly opened Home can subscribe before the previous one stops.
+        if (Session.observer === sessionObserver) Session.observer = null
         portal.foreground(false)
         super.onStop()
     }
@@ -250,8 +264,15 @@ class MainActivity : Activity() {
             }
             runOnUiThread {
                 if (isDestroyed || isFinishing) return@runOnUiThread
-                loaded = true
                 loading = false
+                if (tier != AccessApi.tier(applicationContext)) {
+                    if (started) {
+                        updateAccount()
+                        loadEnrollment()
+                    }
+                    return@runOnUiThread
+                }
+                loaded = true
                 needsAccess = missing
                 ready = ok
                 if (ok && Session.state.running) Session.reloadProfile?.invoke()

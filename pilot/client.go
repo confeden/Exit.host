@@ -506,11 +506,16 @@ func (c *Client) run(d Directory) {
 			choices = cooling.planHandover(choices, d, active.route.Path, offers(active.conn), now)
 		}
 		if !live && cooling.spreadRecovery(choices, previous, now) {
-			// Check the independent route promptly. Only promotion can
-			// wait for the hub that still owns the upstream TCP socket.
-			preferUntil = preserveUntil
-			if offer.tls != "" && c.t.on(choices[0].Network).attempt == defaults.attempt {
-				choices = cooling.withContinuity(choices, d, previous, offer, preferUntil, now, probe != nil)
+			if !everOnline {
+				// A cold activation failure is not evidence of ownership.
+				// Another hub may still hold this device's pre-update lease.
+				choices[0], choices[1] = choices[1], choices[0]
+			} else {
+				// Only promotion can wait for an existing TCP owner.
+				preferUntil = preserveUntil
+				if offer.tls != "" && c.t.on(choices[0].Network).attempt == defaults.attempt {
+					choices = cooling.withContinuity(choices, d, previous, offer, preferUntil, now, probe != nil)
+				}
 			}
 		}
 		// When leaving an entry on a working radio, give the previously

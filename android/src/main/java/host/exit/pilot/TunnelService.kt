@@ -38,7 +38,8 @@ internal data class ViewState(
     val handle: Long = 0L,
     val path: String = "",
     val migrations: Int = 0,
-    val publicPath: Boolean = false
+    val publicPath: Boolean = false,
+    val exitPath: String = ""
 ) {
     val title: String get() = when (phase) {
         "online" -> "Подключено"
@@ -78,6 +79,7 @@ class TunnelService : VpnService() {
         const val START = "host.exit.pilot.START"
         const val STOP = "host.exit.pilot.STOP"
         const val SCOPED = "scope_pilot_only"
+        const val PREVIOUS_EXIT = "previous_exit"
         private const val CHANNEL = "vpn"
         private const val NOTICE = 7
     }
@@ -93,6 +95,7 @@ class TunnelService : VpnService() {
     private var nextRefresh = 0L
     private var lastRefresh = 0L
     private var selectedPath = ""
+    private var previousExit = ""
     private var lastHints: ByteArray? = null
     private var selectedNetwork = 0L
     private var preferredNetwork = 0L
@@ -211,7 +214,7 @@ class TunnelService : VpnService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == STOP) {
-            updates.prefs.edit().remove("reconnect").apply()
+            updates.prefs.edit().remove("reconnect").remove("reconnectExit").apply()
             shutdown()
             return START_NOT_STICKY
         }
@@ -222,6 +225,7 @@ class TunnelService : VpnService() {
         }
         startForeground(NOTICE, notification("Подключаемся"))
         if (!watchingApps) {
+            if (intent?.action == START) previousExit = intent.getStringExtra(PREVIOUS_EXIT).orEmpty()
             // Only an explicit local instrumentation launch can opt into a
             // single-UID test. Never inherit a scope from the old pilot UI.
             scoped = intent?.action == START && intent.getBooleanExtra(SCOPED, false) &&
@@ -233,8 +237,29 @@ class TunnelService : VpnService() {
         return START_STICKY
     }
 
+    // Android interprets an empty array as no physical connection. While the
+    // first activation is pending, report the radio carrying the attempt.
+    private fun underlying(): Network? {
+        fun usable(handle: Long) = networks.entries.firstOrNull { (network, caps) ->
+            network.networkHandle == handle && network !in blocked && caps.permitsTransport()
+        }?.key
+        return usable(selectedNetwork) ?: usable(preferredNetwork)
+    }
+
+    private fun updateUnderlying() {
+        // A metadata change during intentional sleep triggers Android DNS
+        // validation, which would immediately wake the parked tunnel.
+        if (tun == null || parked) return
+        val network = underlying()
+        val handle = network?.networkHandle ?: 0L
+        if (lastUnderlying == handle) return
+        if (setUnderlyingNetworks(if (network == null) emptyArray() else arrayOf(network))) {
+            lastUnderlying = handle
+        } else Log.w("ExitPilot", "Underlying network metadata rejected")
+    }
+
     private fun configuredBuilder(): Pair<Builder, Map<String, Int>> {
-        val underlying = networks.keys.firstOrNull { it.networkHandle == selectedNetwork }
+        val underlying = underlying()
         val builder = Builder().setSession("Exit.host · FREE")
             .setMtu(1280).setBlocking(false)
             .addAddress("10.76.0.2", 32).addRoute("0.0.0.0", 0)
@@ -259,6 +284,7 @@ class TunnelService : VpnService() {
     }
 
     private fun applied(routed: Map<String, Int>) {
+        lastUnderlying = underlying()?.networkHandle ?: 0L
         appliedApps = routed
         if (appliedApps == desiredApps) {
             applyRetries = 0
@@ -314,6 +340,19 @@ class TunnelService : VpnService() {
 
     private fun launch() {
         try {
+            val request = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build()
+            manager.registerNetworkCallback(request, callback)
+            registered = true
+            // Seed the builder before it takes over the default route. The
+            // registered callbacks reconcile changes on this same worker.
+            @Suppress("DEPRECATION")
+            for (network in manager.allNetworks) {
+                val caps = manager.getNetworkCapabilities(network) ?: continue
+                if (eligible(caps)) networks[network] = caps
+            }
+            selectNetworks()
             val (builder, routed) = configuredBuilder()
             val guard = checkNotNull(builder.establish())
             tun = guard
@@ -321,7 +360,7 @@ class TunnelService : VpnService() {
             val profile = Enrollment.load(this)
             val platform = AndroidPlatform(manager, this) { raw -> worker.post { if (!stopping) report(raw) } }
             engine = Mobile.start(ParcelFileDescriptor.dup(guard.fileDescriptor).detachFd(),
-                profile.raw, profile.root, profile.device, profile.region, profile.revision, platform)
+                profile.raw, profile.root, profile.device, profile.region, profile.revision, previousExit, platform)
             try {
                 Enrollment.readHints(this)?.let {
                     checkNotNull(engine).restoreHints(profile.raw, it, profile.revision)
@@ -345,17 +384,6 @@ class TunnelService : VpnService() {
                 }
             }
             revision = profile.revision
-            val request = NetworkRequest.Builder()
-                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build()
-            manager.registerNetworkCallback(request, callback)
-            registered = true
-            // API 23-25 do not guarantee an initial capabilities callback.
-            @Suppress("DEPRECATION")
-            for (network in manager.allNetworks) {
-                val caps = manager.getNetworkCapabilities(network) ?: continue
-                if (eligible(caps)) networks[network] = caps
-            }
             selectNetworks()
         } catch (e: Exception) {
             Log.e("ExitPilot", "Tunnel initialization failed: ${e.javaClass.simpleName}")
@@ -399,6 +427,7 @@ class TunnelService : VpnService() {
                 "current_eligible=${order.any { it.key.networkHandle == selectedNetwork }}")
         }
         preferredNetwork = preferred
+        updateUnderlying()
         try {
             engine?.networks(preferred, order.getOrNull(1)?.key?.networkHandle ?: 0L)
         } catch (e: Exception) {
@@ -488,15 +517,7 @@ class TunnelService : VpnService() {
         parked = data.optString("Phase") == "idle"
         selectedNetwork = handle
         selectedPath = data.optString("Path")
-        // Changing Android's transport metadata during an intentional sleep
-        // starts DNS validation traffic, which would wake the VPN immediately.
-        // Retain the last verified hint until demand, loss, or revocation.
-        // This is metadata only. The physical socket and radio lease close.
-        if (!parked && lastUnderlying != handle) {
-            val active = if (network == null) emptyArray() else arrayOf(network)
-            if (setUnderlyingNetworks(active)) lastUnderlying = handle
-            else Log.w("ExitPilot", "Underlying network metadata rejected")
-        }
+        updateUnderlying()
         val caps = network?.let { networks[it] }
         val label = when {
             caps == null -> ""
@@ -508,7 +529,8 @@ class TunnelService : VpnService() {
         val shown = if (phase == "waiting") accessHint ?: phase else phase
         publish(ViewState(shown, data.optString("Protocol"), label,
             data.optInt("Recoveries"), data.optLong("HandoverMS"), scoped, true,
-            selectedNetwork, data.optString("Path"), data.optInt("Migrations"), data.optBoolean("PublicPath")))
+            selectedNetwork, selectedPath, data.optInt("Migrations"), data.optBoolean("PublicPath"),
+            data.optString("Owner").ifEmpty { selectedPath }))
         when (data.getString("Phase")) {
             "online" -> {
                 outageChecked = false
@@ -580,7 +602,7 @@ class TunnelService : VpnService() {
     }
 
     override fun onRevoke() {
-        updates.prefs.edit().remove("reconnect").apply()
+        updates.prefs.edit().remove("reconnect").remove("reconnectExit").apply()
         revoked = true
         shutdown()
     }

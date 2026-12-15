@@ -13,6 +13,24 @@ import (
 
 type testPlatform struct{}
 
+func TestUpdateHintOnlyReordersExistingPaths(t *testing.T) {
+	for _, tc := range []struct{ hint, order string }{
+		{"", "abc"}, {"removed", "abc"}, {"a", "abc"}, {"c", "cab"}, {"b", "bac"},
+	} {
+		paths := []pilot.Path{{ID: "a"}, {ID: "b"}, {ID: "c", Host: "c.example.org"}}
+		preferPreviousExit(paths, tc.hint)
+		if paths[0].ID+paths[1].ID+paths[2].ID != tc.order {
+			t.Errorf("incorrect path order for hint %q", tc.hint)
+		}
+		for _, path := range paths {
+			if path.ID == "c" && path.Host != "c.example.org" {
+				t.Fatal("hint changed the signed path")
+			}
+		}
+	}
+	preferPreviousExit(nil, "removed")
+}
+
 func (testPlatform) Bind(int32, int64) bool      { return false }
 func (testPlatform) Constrained(int64) bool      { return false }
 func (testPlatform) Report(string)               {}

@@ -10,11 +10,18 @@ supports a private USB enrollment. See the [gateway policy](../pilot/FREE.md).
 
 Home shows the Exit.host mark, account badge, connection state, one primary action and
 **Настройки** at the bottom. Opening rotates the vector mark into a portal.
-The glow and circuit become static after the transition. On Android 7+
-only the light pulses use a separate 264 × 182 transparent surface, slowing
-after 5.5 seconds. Android 6 and devices without a working surface use a
-small regular View. Hidden, parked, disconnected and power-saving states
-have no continuous animation. The app also respects disabled system animations.
+Two rings of stars orbit the mark. When open, the portal shows a flight
+through a star field. The moving layer targets 30 fps throughout the flight.
+On Android 7+ it uses a separate 360 × 360 transparent surface. Android 6
+and devices without a working surface use a regular View. Hidden, parked
+and power-saving states have no continuous animation. The app also respects
+disabled system animations.
+
+On a normal return from Telegram, **Да, это я** confirms the displayed
+account. Active access returns directly to Home. An account switch or
+replacement of an existing device still needs explicit confirmation.
+If the group claim is pending, the app checks it on return. Tap **FREE**
+on Home to manage devices or view the future PAID option.
 
 ## Settings
 
@@ -100,8 +107,12 @@ transfer from the other source. Before handing the APK to Android it checks
 the whole file, a higher version code, the package and its signer.
 Android may ask the user to allow installs from Exit.host or confirm the
 installation. Replacing the app interrupts a running connection. The app
-can request reconnection after a recent in-app update if the connection
-was active and permission is still available.
+can resume once after an in-app update to the expected version within 15
+minutes, if the connection was running and permission is still available.
+A manual stop or revocation cancels the request. The previous exit can
+only reorder existing entries in the verified directory. During startup
+the service reports the selected physical network to Android as soon as it
+is available. A package replacement can still interrupt existing sockets.
 
 ## Catalog and recovery
 

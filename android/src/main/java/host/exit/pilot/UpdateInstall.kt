@@ -5,6 +5,7 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.content.pm.PackageInstaller
 import android.net.VpnService
 import android.os.Build
@@ -18,6 +19,16 @@ import java.io.IOException
 import java.util.concurrent.Executors
 
 internal enum class InstallStage { IDLE, DOWNLOAD, READY, APPLYING, CONFIRM, RETRY, DONE }
+
+// null means stay disconnected. An empty hint is a valid request from older installers.
+internal fun SharedPreferences.takeReconnect(version: Long, now: Long): String? {
+    val requested = getBoolean("reconnect",false) && getLong("target",0) == version &&
+        now - getLong("started",0) in 0L..900000L
+    val hint = if (requested) getString("reconnectExit","").orEmpty() else null
+    edit().remove("session").remove("target").remove("started").remove("reconnect")
+        .remove("reconnectExit").remove("release").remove("attempt").remove("success").apply()
+    return hint
+}
 
 // The activity observes this process-local transfer. A rotation does not restart
 // the download. After process loss, the verified, version-specific prefix is reusable.
@@ -135,9 +146,11 @@ internal class UpdateInstall(private val updates: AppUpdates) {
                     val flags = PendingIntent.FLAG_UPDATE_CURRENT or
                         if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
                     val callback = PendingIntent.getBroadcast(app,id,result,flags)
+                    val connection = Session.state
                     check(updates.prefs.edit().putInt("session",id).putLong("target",release.code)
                         .putLong("started",System.currentTimeMillis())
-                        .putBoolean("reconnect",Session.state.running).commit())
+                        .putBoolean("reconnect",connection.running)
+                        .putString("reconnectExit",connection.exitPath.takeIf { connection.running }).commit())
                     session.commit(callback.intentSender)
                 }
             } catch (e: Exception) {
@@ -163,7 +176,8 @@ internal class UpdateInstall(private val updates: AppUpdates) {
     }
 
     fun failed(text: String) {
-        updates.prefs.edit().remove("session").remove("target").remove("reconnect").remove("started").apply()
+        updates.prefs.edit().remove("session").remove("target").remove("reconnect")
+            .remove("reconnectExit").remove("started").apply()
         confirmation = null
         change(InstallStage.RETRY,text)
     }
@@ -207,12 +221,7 @@ class UpdateApplied : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (context.packageName != "host.exit" || intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
         val updates = context.updates
-        val prefs = updates.prefs
-        val target = prefs.getLong("target",0)
-        val reconnect = prefs.getBoolean("reconnect",false) && target == updates.version &&
-            System.currentTimeMillis()-prefs.getLong("started",0) in 0L..900000L
-        prefs.edit().remove("session").remove("target").remove("started").remove("reconnect")
-            .remove("release").remove("attempt").remove("success").apply()
+        val previousExit = updates.prefs.takeReconnect(updates.version,System.currentTimeMillis())
         context.getSystemService(NotificationManager::class.java).cancel(AppUpdates.NOTICE)
         updates.ensureScheduled()
         val dir = File(context.cacheDir,"self-update")
@@ -220,8 +229,9 @@ class UpdateApplied : BroadcastReceiver() {
             if (!it.delete()) Log.w("ExitUpdate","Cannot remove previous download")
         }
         // Never start a new connection just because an APK was replaced.
-        if (reconnect && !Session.state.running && VpnService.prepare(context) == null) {
+        if (previousExit != null && !Session.state.running && VpnService.prepare(context) == null) {
             val restart = Intent(context,TunnelService::class.java).setAction(TunnelService.START)
+                .putExtra(TunnelService.PREVIOUS_EXIT,previousExit)
             try {
                 if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(restart)
                 else context.startService(restart)

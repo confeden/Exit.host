@@ -73,6 +73,42 @@ retry to a single additional attempt. The registry test recreates a
 device reservation before the delayed release and verifies that the new
 reservation can still renew.
 
+## Private Android 0.5.3 update and UI checks
+
+A Pixel 10a on Android 17 started with the signed 0.5.2 release. Two
+private installers supplied a local, signed APK to the in-app installer.
+Each installer was first installed over USB with data preserved, then
+connected on Wi-Fi. The timed step began when Android stopped that
+installer for package replacement. Neither step needed a manual reconnect.
+The second installer wrote the same reconnect fields as 0.5.2.
+
+| Private update | New default VPN | DNS lookup complete | HTTPS 200 with body |
+|---|---:|---:|---:|
+| rc1 to rc2, previous exit recorded | 579 ms | 1,168 ms | 1,679 ms |
+| rc3 to rc4, no previous exit recorded | 637 ms | 1,361 ms | 1,911 ms |
+
+The separate RouteCheck UID waited for a new VPN before sending traffic.
+It checked the DNS pair, system resolution, TCP and HTTPS on the default
+network. The physical Wi-Fi network stayed the same in both runs. These
+two observations exclude download time and do not test existing sockets
+or rule out a brief direct route while Android replaces the app. A local
+test reproduced a cold activation retry on two ports of the wrong gateway.
+It passed 100 race-enabled runs after preferring an independent gateway
+on the first rejected activation. The cause of the original field incident
+could not be isolated from the phone's logs alone.
+
+On the Mi A1, a second Home instance stopped receiving connection updates
+after the older instance stopped. The same test passed after each instance
+removed only its own observer. Ten offline account scenarios used synthetic
+responses, including returning from the group, rotation, explicit device
+replacement and cancellation. No personal Telegram login was used.
+
+The compositor reported 29.91 fps in five Mi A1 samples over 50 seconds
+and 29.98–29.99 fps in three Pixel samples. The Mi A1 debug process used
+5,049 ms of CPU during 30,001 ms of simulated online animation and less
+than one measurable millisecond in 12 seconds off screen. This measures
+rendering cost in the test process, with no live tunnel or battery estimate.
+
 ## Shared admission and concurrent transfers
 
 The registry now admits forty simultaneous devices across the pool.

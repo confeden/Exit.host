@@ -26,6 +26,8 @@ class AccessActivity : Activity() {
     private val worker = Executors.newSingleThreadExecutor()
     private var generation = 0
     private var refreshAfterGroup = false
+    private var completingLogin = false
+    private var confirming = false
     private var launched = false
     private var busy = false
     private val local get() = applicationContext
@@ -49,6 +51,7 @@ class AccessActivity : Activity() {
         root.addView(scroll,FrameLayout.LayoutParams(-1,-1))
         prepare(root,scroll)
         refreshAfterGroup = savedInstanceState?.getBoolean("group") == true
+        completingLogin = savedInstanceState?.getBoolean("completing") == true
         if (intent.action == Intent.ACTION_VIEW) accept(intent)
         else begin()
     }
@@ -75,6 +78,7 @@ class AccessActivity : Activity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putBoolean("group",refreshAfterGroup)
+        outState.putBoolean("completing",completingLogin)
         super.onSaveInstanceState(outState)
     }
 
@@ -88,6 +92,7 @@ class AccessActivity : Activity() {
     }
 
     override fun onDestroy() {
+        if (isFinishing && confirming && !busy) AccessApi.cancel(local)
         generation++
         worker.shutdownNow()
         super.onDestroy()
@@ -107,6 +112,7 @@ class AccessActivity : Activity() {
     }
 
     private fun page(title: String, note: String = "") {
+        confirming = false
         body.removeAllViews()
         val bar = FrameLayout(this)
         val back = label("",18f).apply {
@@ -206,46 +212,69 @@ class AccessActivity : Activity() {
     }
 
     private fun confirm(view: JSONObject) {
+        completingLogin = true
         val switch = view.getBoolean("switch")
         page("Это ваш аккаунт?",view.getString("account") + " · Telegram")
+        confirming = true
         if (switch) description("На этом устройстве будет выполнен выход из предыдущего аккаунта.")
         if (view.getBoolean("replace")) {
             description("Заняты все пять мест. Выберите устройство, которое хотите заменить.")
             devices(view,true)
         } else {
-            action(if (switch) "Сменить аккаунт" else "Подтвердить",true) { bind(view,"") }
+            action(if (switch) "Сменить аккаунт" else "Да, это я",true) { bind(view,"") }
         }
-        action("Выбрать другой аккаунт") { login(AccessApi.restoring(local)) }
-        action("Отменить") { AccessApi.cancel(local); begin() }
     }
 
     private fun bind(preview: JSONObject, target: String) {
         val restore = AccessApi.restoring(local)
         task("Сохраняем доступ",{AccessApi.bind(local,preview.getBoolean("switch"),target)}, { view ->
             if (preview.getBoolean("switch")) stopActive()
-            account(view)
-            if (view.optString("tier")=="NONE" && !restore) openGroup()
+            if (view.optString("tier")=="NONE" && !restore) {
+                claim()
+                openGroup()
+            } else account(view)
         })
     }
 
+    private fun claim(cached: Boolean = false) {
+        page("Получите FREE", if (cached) "Пока не удалось проверить доступ. Попробуйте ещё раз."
+            else "В группе Nova нажмите «Получить FREE» и вернитесь в приложение.")
+        action("Открыть группу Nova",true) { openGroup() }
+        action("Проверить доступ") { refresh() }
+    }
+
     private fun openGroup() {
+        completingLogin = true
         refreshAfterGroup=true
         external(AccessApi.INVITATION)
     }
 
     private fun refresh() {
-        task("Проверяем доступ",{AccessApi.sync(local)},{view -> account(view)},true)
+        val pending = AccessApi.tier(local) == "NONE"
+        task("Проверяем доступ",{AccessApi.sync(local)},{ view ->
+            if (pending && view.optString("tier") != "NONE") completingLogin = true
+            account(view)
+        },true)
     }
 
     private fun account(view: JSONObject, cached: Boolean = false) {
         val tier = view.getString("tier")
         if (tier=="UNBOUND") {
+            completingLogin = false
             stopActive()
             choose()
             return
         }
         val paid = tier=="PAID"
         val active = paid || tier=="FREE"
+        if (completingLogin && active && !cached) {
+            home()
+            return
+        }
+        if (completingLogin && !active) {
+            claim(cached)
+            return
+        }
         val text = when {
             paid -> "PAID · до " + date(view.getLong("paid_until"))
             active -> "FREE · бессрочно"
@@ -290,6 +319,7 @@ class AccessActivity : Activity() {
             card(name + if (here) "  ·  здесь" else "", "$added   ·   $operation",bright) {
                 page(if (here) "Выйти из аккаунта?" else "$operation устройство?",
                     "$name · $added\nДоступ на этом устройстве прекратится. Ваш аккаунт сохранится.")
+                confirming = replacing
                 action(operation,true) {
                     if (replacing) bind(view,device.getString("id"))
                     else task("Обновляем список",{AccessApi.remove(local,device.getString("id"))},{ account(it) })
@@ -305,7 +335,7 @@ class AccessActivity : Activity() {
 
     private fun home() {
         startActivity(Intent(this,MainActivity::class.java)
-            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
         finish()
     }
 

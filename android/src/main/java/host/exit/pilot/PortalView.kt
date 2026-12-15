@@ -6,12 +6,12 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
-import android.graphics.PathMeasure
 import android.graphics.PixelFormat
 import android.graphics.PorterDuff
 import android.graphics.RadialGradient
@@ -27,6 +27,7 @@ import android.view.Gravity
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
+import android.view.animation.AnimationUtils
 import android.widget.FrameLayout
 import kotlin.math.PI
 import kotlin.math.cos
@@ -34,8 +35,8 @@ import kotlin.math.min
 import kotlin.math.sin
 import kotlin.random.Random
 
-// Once the portal opens only the small electron layer needs frames.
-// Keep the full window off the frame clock on devices with synced surfaces.
+// Only stars need frames after the ring settles. Keep the rest of the
+// window off the frame clock on devices with synchronized surfaces.
 internal class PortalView(context: Context) : FrameLayout(context) {
     private val pen = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG).apply {
         strokeCap = Paint.Cap.ROUND
@@ -43,22 +44,26 @@ internal class PortalView(context: Context) : FrameLayout(context) {
     }
     private val ellipse = RectF()
     private val portal = Path()
-    private val pos = FloatArray(2)
-    private val prev = FloatArray(2)
-    private val particles = FloatArray(22 * 4)
-    private val start = SystemClock.uptimeMillis()
+    private val stars = Random(296).let { random -> Array(116) { Star(random) } }
+    private val palette = intArrayOf(0xffffe0b2.toInt(),0xff9edbff.toInt(),0xff9ff5dc.toInt(),0xfff8fcff.toInt())
+    private val points = Array(4*palette.size) { FloatArray(2*stars.size) }
+    private val counts = IntArray(points.size)
+    private val trails = FloatArray(4*stars.size)
+    private val innerOrbit = Orbit(0f,17f,55f,98f,128f,153f,204f,223f,276f,308f,338f)
+    private val outerOrbit = Orbit(0f,37f,67f,103f,164f,191f,232f,255f,290f,326f)
+    private val start = AnimationUtils.currentAnimationTimeMillis()
     private var startAt = start
     private var from = 0f
     private var openness = 0f
     private var target = 0f
     private var flowing = false
+    private var orbiting = true
     private var resumed = false
     private var move = false
     private var economical = false
     private var connected = false
     private var scheduled = false
     private var steady = false
-    private var steadyAt = start
     private val power = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (resumed) foreground(true)
@@ -69,7 +74,7 @@ internal class PortalView(context: Context) : FrameLayout(context) {
     }
     private val fallback = object : View(context) {
         override fun onDraw(canvas: Canvas) {
-            if (steady && !surfaceReady) drawElectrons(canvas, width, height)
+            if (steady && !surfaceReady) drawStars(canvas,width,height)
         }
     }
     private var surfaceReady = false
@@ -79,9 +84,7 @@ internal class PortalView(context: Context) : FrameLayout(context) {
         visibility = INVISIBLE
         setZOrderOnTop(true)
         holder.setFormat(PixelFormat.TRANSLUCENT)
-        // Only soft glows and their short trails move. A small fixed buffer
-        // keeps the cost independent of the display density and TV resolution.
-        holder.setFixedSize(264, 182)
+        holder.setFixedSize(360,360)
         holder.addCallback(object : SurfaceHolder.Callback {
             override fun surfaceCreated(holder: SurfaceHolder) = Unit
             override fun surfaceChanged(holder: SurfaceHolder, format: Int, w: Int, h: Int) {
@@ -97,16 +100,18 @@ internal class PortalView(context: Context) : FrameLayout(context) {
         })
     }
 
-    private fun drawElectrons(canvas: Canvas, w: Int, h: Int) {
-        val scale = min(width,height) / 316f
+    private fun seconds(now: Long) = if (move) (now-start)*.001f else 1.7f
+
+    private fun drawStars(canvas: Canvas, w: Int, h: Int) {
+        val scale = min(w,h) / 316f
         canvas.save()
         canvas.translate(w*.5f,h*.5f)
-        canvas.scale(scale*w/fallback.width,scale*h/fallback.height)
-        val now = SystemClock.uptimeMillis()
-        val quiet = (now - steadyAt - 5500L).coerceAtLeast(0L)
-        pulses(canvas,((now-start)-quiet*.48f)/1000f,1f)
+        canvas.scale(scale,scale)
+        val seconds = seconds(AnimationUtils.currentAnimationTimeMillis())
+        if (flowing) flight(canvas,seconds,1f)
+        satellites(canvas,seconds,openness)
         canvas.restore()
-        if (resumed && windowVisibility == VISIBLE && isShown) requestTick(if (quiet > 0) 96L else 55L)
+        if (resumed && windowVisibility == VISIBLE && isShown) requestTick()
     }
 
     private fun renderSurface(holder: SurfaceHolder) {
@@ -115,7 +120,7 @@ internal class PortalView(context: Context) : FrameLayout(context) {
             val canvas = checkNotNull(holder.lockCanvas())
             try {
                 canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
-                drawElectrons(canvas, canvas.width, canvas.height)
+                drawStars(canvas,canvas.width,canvas.height)
             } finally { holder.unlockCanvasAndPost(canvas) }
         } catch (e: RuntimeException) {
             Log.w("ExitPortal", "Using view animation: " + e.javaClass.simpleName)
@@ -149,31 +154,12 @@ internal class PortalView(context: Context) : FrameLayout(context) {
     private val bead = RadialGradient(0f,0f,1f,intArrayOf(
         0xffffffff.toInt(),0xffe1ffe7.toInt(),0x9688ffd9.toInt(),0x3046fcd4,0x0034ffec),
         floatArrayOf(0f,.11f,.24f,.47f,1f), Shader.TileMode.CLAMP)
-    private val circuit = LinearGradient(-100f,0f,100f,0f,intArrayOf(
-        0x0052dfd4,0x999de9ce.toInt(),0xd1cbffe3.toInt(),0x999de9ce.toInt(),0x0052dfd4
+    private val space = RadialGradient(0f,0f,100f,intArrayOf(
+        0xff22465f.toInt(),0xff101f39.toInt(),0xff061126.toInt(),0xff10304a.toInt(),0xff28706f.toInt()
+    ),floatArrayOf(0f,.26f,.64f,.89f,1f),Shader.TileMode.CLAMP)
+    private val haze = RadialGradient(0f,0f,1f,intArrayOf(
+        0x6859bdcf,0x336a8bdd,0x006a83ce
     ),null,Shader.TileMode.CLAMP)
-    private val paths = Array(7) { i ->
-        val row = i - 3
-        val s = if (row < 0) -1 else 1
-        val span = kotlin.math.abs(row)
-        val y = row * 12f
-        val outer = y + s * (8f + span * 4)
-        val turn = 45f - span * 5f
-        Path().apply {
-            if (row == 0) {
-                moveTo(-113f,0f)
-                lineTo(113f,0f)
-            } else {
-                moveTo(-116f,outer)
-                lineTo(-turn - (outer-y)*s,outer)
-                lineTo(-turn,y)
-                lineTo(turn-10f,y)
-                lineTo(turn + (outer-y)*s - 10f,outer)
-                lineTo(116f,outer)
-            }
-        }
-    }
-    private val tracks = paths.map { PathMeasure(it, false) }
     private val star = Path().apply {
         moveTo(0f,-1f)
         quadTo(.08f,-.08f, .8f,0f)
@@ -182,30 +168,33 @@ internal class PortalView(context: Context) : FrameLayout(context) {
         quadTo(-.08f,-.08f,0f,-1f)
         close()
     }
+    // Cache the small vector flare and tail. The orbits rotate independently.
+    private val comet by lazy {
+        Bitmap.createBitmap(48,72,Bitmap.Config.ARGB_8888).also {
+            val canvas = Canvas(it)
+            canvas.translate(24f,48f)
+            canvas.scale(2f,2f)
+            stroke(.9f,0x68afffde)
+            canvas.drawArc(-260f,-130f,0f,130f,0f,-9f,false,pen)
+            light(canvas,0f,0f,11f,222,.62f)
+        }
+    }
+    private val filtered = Paint(Paint.FILTER_BITMAP_FLAG)
 
     init {
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
         addView(scene,LayoutParams(-1,-1))
-        addView(fallback,LayoutParams(0,0,Gravity.CENTER))
-        if (surface != null) addView(surface,LayoutParams(0,0,Gravity.CENTER))
-        val random = Random(296)
-        for (i in particles.indices) particles[i] = random.nextFloat()
+        addView(fallback,LayoutParams(-1,-1,Gravity.CENTER))
+        if (surface != null) addView(surface,LayoutParams(-1,-1,Gravity.CENTER))
     }
 
-    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        super.onMeasure(widthMeasureSpec,heightMeasureSpec)
-        val side = min(measuredWidth,measuredHeight)
-        val w = MeasureSpec.makeMeasureSpec(side*2/3,MeasureSpec.EXACTLY)
-        val h = MeasureSpec.makeMeasureSpec(side*46/100,MeasureSpec.EXACTLY)
-        fallback.measure(w,h)
-        surface?.measure(w,h)
-    }
-
-    private fun requestTick(delay: Long) {
+    private fun requestTick() {
         if (scheduled) return
         scheduled = true
-        if (steady && surfaceReady) postDelayed(tick,delay)
-        else postOnAnimationDelayed(tick,delay)
+        // Request the vsync near 1/30 s from this frame, including draw time.
+        // Do not change cadence or simulation speed as the portal stays open.
+        val spent = SystemClock.uptimeMillis() - AnimationUtils.currentAnimationTimeMillis()
+        postOnAnimationDelayed(tick,(26L - spent).coerceAtLeast(0L))
     }
 
     fun foreground(active: Boolean) {
@@ -220,9 +209,12 @@ internal class PortalView(context: Context) : FrameLayout(context) {
     }
 
     fun state(phase: String) {
+        val wasFlowing = flowing
         connected = phase == "online" || phase == "idle" || phase == "handover"
         flowing = phase == "online" || phase == "handover" || phase == "connecting" || phase == "waiting"
+        orbiting = flowing || phase == "stopped"
         val end = if (connected || flowing) 1f else 0f
+        if (wasFlowing && flowing) return
         if (target != end) {
             from = openness
             target = end
@@ -291,23 +283,22 @@ internal class PortalView(context: Context) : FrameLayout(context) {
     }
 
     private fun drawPortal(canvas: Canvas) {
-        val now = SystemClock.uptimeMillis()
+        val now = AnimationUtils.currentAnimationTimeMillis()
         val animate = move && resumed && isShown && windowVisibility == VISIBLE
         val duration = if (target == 1f) 900f else 520f
         val t = if (!animate || from == target) 1f else ((now-startAt)/duration).coerceIn(0f,1f)
         val eased = t*t*(3f-2f*t)
         openness = from + (target-from)*eased
         val opening = openness
-        val settled = animate && !economical && flowing && t == 1f
+        val settled = animate && !economical && orbiting && t == 1f
         if (steady != settled) {
             steady = settled
-            steadyAt = now
             surface?.visibility = if (steady && !surfaceFailed) VISIBLE else INVISIBLE
             fallback.invalidate()
-            if (steady) requestTick(55L)
+            if (steady) requestTick()
         }
         val pulse = if (t < 1f && target == 1f) sin(t * PI).toFloat() else 0f
-        val seconds = if (move) (now-start)/1000f else 1.7f
+        val seconds = seconds(now)
         val progress = if (t < 1f) (if (target==1f) 360f else -180f)*eased else 0f
         val scale = min(width,height)/316f
         canvas.save()
@@ -321,8 +312,8 @@ internal class PortalView(context: Context) : FrameLayout(context) {
         val ry = 80f + opening*19f + pulse*4f
         val tilt = 26f*(1f-opening) + progress
         val rotation = if (flowing) seconds * (if (connected) 5f else 28f) else 0f
-        orbit(canvas, 108f + 15f*opening, -36f + rotation, 1f)
-        orbit(canvas, 123f + 18f*opening, 38f - rotation*.62f, .48f)
+        orbit(canvas, 108f + 15f*opening, -36f, 1f)
+        orbit(canvas, 123f + 18f*opening, 38f, .48f)
         canvas.save()
         canvas.rotate(tilt)
         ellipse.set(-rx,-ry,rx,ry)
@@ -334,8 +325,17 @@ internal class PortalView(context: Context) : FrameLayout(context) {
             canvas.save()
             canvas.clipPath(portal)
             canvas.rotate(-tilt)
-            wires(canvas,opening)
-            if (!steady) pulses(canvas,seconds,opening)
+            fill(Color.WHITE,space)
+            pen.alpha = (255*opening).toInt()
+            canvas.drawCircle(0f,0f,106f,pen)
+            canvas.save()
+            canvas.rotate(-36f)
+            canvas.scale(108f,27f)
+            fill(Color.WHITE,haze)
+            pen.alpha = (175*opening).toInt()
+            canvas.drawCircle(0f,0f,1f,pen)
+            canvas.restore()
+            if (!steady) flight(canvas,seconds,opening)
             canvas.restore()
         }
         val thickness = 16f - 6f*opening
@@ -367,24 +367,9 @@ internal class PortalView(context: Context) : FrameLayout(context) {
         light(canvas, cos(angle).toFloat()*rx, sin(angle).toFloat()*ry, 20f, 233,.64f)
         canvas.restore()
 
-        for (i in particles.indices step 4) {
-            val part = particles[i]
-            val speed = .46f + .56f*particles[i+1]
-            val cycle = if (flowing || t < 1f) (seconds*speed + part) % 1f else part
-            val radius = 89f + (16f*opening) + particles[i+2]*19f + cycle*(21f + 10f*pulse)
-            val a = particles[i+3]*2*PI + (rotation+progress*.27f)*PI/180
-            val x = cos(a).toFloat()*radius
-            val y = sin(a).toFloat()*radius
-            val opacity = (sin(PI*cycle)*(85+110*opening+60*pulse)).toInt().coerceIn(0,255)
-            if (i%16 == 0) light(canvas,x,y,6f+opening*4f,opacity,.69f)
-            else {
-                fill(0xffc3fbe8.toInt())
-                pen.alpha = opacity
-                canvas.drawCircle(x,y,.58f+part*.81f,pen)
-            }
-        }
+        if (!steady) satellites(canvas,seconds,opening)
         canvas.restore()
-        if (animate && t < 1f) requestTick(16L)
+        if (animate && t < 1f) requestTick()
     }
 
     private fun orbit(c: Canvas, r: Float, rotation: Float, strength: Float) {
@@ -397,48 +382,104 @@ internal class PortalView(context: Context) : FrameLayout(context) {
         pen.alpha = (strength*115).toInt()
         c.drawArc(ellipse,142f,58f,false,pen)
         c.drawArc(ellipse,-31f,31f,false,pen)
-        light(c,r,0f,8f,(210*strength).toInt())
-        light(c,-r,0f,11f,(215*strength).toInt(),.57f)
         c.restore()
     }
 
-    private fun wires(c: Canvas, opacity: Float) {
-        val alpha = (255 * opacity).toInt()
-        for (i in paths.indices) {
-            stroke(if (i==3) 1.6f else 1.05f,Color.WHITE,circuit)
-            pen.alpha = (alpha*.72f).toInt()
-            c.drawPath(paths[i],pen)
-            if (i != 3) {
-                val x = 45f - kotlin.math.abs(i-3)*5f
-                val y = (i-3)*12f
-                fill(0xffd7ffe6.toInt())
-                pen.alpha = alpha*4/5
-                c.drawCircle(-x,y,1.8f,pen)
-                c.drawCircle(x-10f,y,1.8f,pen)
-            }
-        }
+    private fun satellites(c: Canvas, seconds: Float, opening: Float) {
+        val angle = seconds*11f + opening*88f
+        strand(c,innerOrbit,108f+15f*opening,angle-36f,1f)
+        strand(c,outerOrbit,123f+18f*opening,38f-angle*.68f,-1f)
     }
 
-    private fun pulses(c: Canvas, time: Float, opacity: Float) {
-        for (i in tracks.indices) {
-            val track = tracks[i]
-            val phase = (time * (.16f + (i%4)*.029f) + i*.317f)%1f
-            val dir = if (i%2 == 0) 1f else -1f
-            val d = track.length * if (dir > 0) phase else 1f-phase
-            if (!track.getPosTan(d,pos,null)) continue
-            // Fade into the rim without rebuilding a clipping path every frame.
-            val inside = ((8100f - pos[0]*pos[0] - pos[1]*pos[1]) / 1900f).coerceIn(0f,1f)
-            if (inside <= 0f) continue
-            val alpha = (255 * opacity * inside).toInt()
-            light(c,pos[0],pos[1],if (i==3) 14f else 10f,alpha)
-            stroke(1.65f,0xffb7ffd9.toInt())
-            for (j in 1..5) {
-                if (!track.getPosTan(d-j*dir*4f,prev,null) || prev[0]*prev[0]+prev[1]*prev[1] > 8200f) break
-                pen.alpha = alpha*(6-j)/7
-                c.drawLine(pos[0],pos[1],prev[0],prev[1],pen)
-                pos[0] = prev[0]
-                pos[1] = prev[1]
+    private class Orbit(vararg angles: Float) {
+        val flares = angles.filterIndexed { i,_ -> i%4 == 0 }.toFloatArray()
+        val dots = angles.filterIndexed { i,_ -> i%4 != 0 }.flatMap {
+            listOf(cos(it*PI/180).toFloat(),sin(it*PI/180).toFloat())
+        }.toFloatArray()
+    }
+
+    private fun strand(c: Canvas, orbit: Orbit, radius: Float, rotation: Float, direction: Float) {
+        c.save()
+        c.rotate(rotation)
+        for (i in orbit.flares.indices) {
+            c.save()
+            c.rotate(orbit.flares[i])
+            c.scale(1f,direction)
+            val size = if (i == 0) 12f else 9f
+            ellipse.set(radius-size,-size*2f,radius+size,size)
+            c.drawBitmap(comet,null,ellipse,filtered)
+            c.restore()
+        }
+        c.scale(radius,radius)
+        stroke(2f/radius,0xa9c0f6e8.toInt())
+        pen.strokeCap = Paint.Cap.BUTT
+        c.drawPoints(orbit.dots,pen)
+        pen.strokeCap = Paint.Cap.ROUND
+        c.restore()
+    }
+
+    private class Star(random: Random) {
+        private val angle = random.nextDouble()*2*PI
+        val x = cos(angle).toFloat()
+        val y = sin(angle).toFloat()
+        val offset = random.nextFloat()
+        val speed = .21f + random.nextFloat()*.24f
+        val start = 2f + random.nextFloat()*43f
+        val size = .42f + random.nextFloat()*.64f
+        val tint = when (random.nextInt(7)) {
+            0 -> 0
+            1,2 -> 1
+            3 -> 2
+            else -> 3
+        }
+
+        // Perspective projection as the camera travels towards this star.
+        fun radius(t: Float) = start / (1f - t*(1f-start/93f))
+    }
+
+    private fun flight(c: Canvas, time: Float, opacity: Float) {
+        counts.fill(0)
+        var lines = 0
+        for (s in stars) {
+            val t = (time*s.speed + s.offset) % 1f
+            val r = s.radius(t)
+            val fade = min(t*6f,(93f-r)*.1f).coerceIn(0f,1f)
+            val head = s.size*(.58f + r*.014f)*fade
+            if (head < .14f) continue
+            val x = r*s.x
+            val y = r*s.y
+            val group = 4*s.tint + (head*2.35f).toInt().coerceAtMost(3)
+            val bucket = points[group]
+            bucket[counts[group]++] = x
+            bucket[counts[group]++] = y
+            val tail = maxOf(r-14f,s.radius(t-.055f*s.speed))
+            if (r-tail > 1f && head > .45f) {
+                trails[lines++] = s.x*tail
+                trails[lines++] = s.y*tail
+                trails[lines++] = x
+                trails[lines++] = y
             }
         }
+        // Batch points by tint and depth instead of reconfiguring Paint
+        // and crossing the Canvas boundary for every star and every trail.
+        stroke(.85f,0xffb7e5ff.toInt())
+        pen.strokeCap = Paint.Cap.BUTT
+        pen.alpha = (135*opacity).toInt()
+        if (lines > 0) c.drawLines(trails,0,lines,pen)
+        for (i in counts.indices) {
+            if (counts[i] == 0) continue
+            val depth = i%4
+            val color = palette[i/4]
+            pen.strokeCap = if (depth == 3) Paint.Cap.ROUND else Paint.Cap.BUTT
+            if (depth == 3) {
+                stroke(6f,color)
+                pen.alpha = (43*opacity).toInt()
+                c.drawPoints(points[i],0,counts[i],pen)
+            }
+            stroke(.75f + .62f*depth,color)
+            pen.alpha = ((96 + 53*depth)*opacity).toInt()
+            c.drawPoints(points[i],0,counts[i],pen)
+        }
+        pen.strokeCap = Paint.Cap.ROUND
     }
 }
