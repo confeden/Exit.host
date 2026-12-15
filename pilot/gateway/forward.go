@@ -38,6 +38,7 @@ type Forwarder struct {
 	once    sync.Once
 	local   map[netip.Addr]bool
 	free    *freePolicy
+	windows sendWindows
 }
 
 func NewForwarder(h *Hub) (*Forwarder, error) {
@@ -60,7 +61,7 @@ func newForwarder(h *Hub, policy *freePolicy) (*Forwarder, error) {
 		NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol},
 		TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol},
 	})
-	nic := channel.New(512, pilot.MTU, "")
+	nic := channel.New(sendQueuePackets, pilot.MTU, "")
 	if s.CreateNIC(1, nic) != nil || s.SetPromiscuousMode(1, true) != nil || s.SetSpoofing(1, true) != nil {
 		s.Destroy()
 		return nil, errors.New("cannot configure userspace interface")
@@ -151,7 +152,7 @@ func (f *Forwarder) tcp(r *tcp.ForwarderRequest) {
 		<-f.slots
 		return
 	}
-	f.forward(gonet.NewTCPConn(&wq, ep), dst, "tcp")
+	f.forward(gonet.NewTCPConn(&wq, ep), dst, "tcp", ep.SocketOptions())
 }
 
 func (f *Forwarder) udp(r *udp.ForwarderRequest) bool {
@@ -169,11 +170,11 @@ func (f *Forwarder) udp(r *udp.ForwarderRequest) bool {
 		<-f.slots
 		return true
 	}
-	go f.forward(gonet.NewUDPConn(&wq, ep), dst, "udp")
+	go f.forward(gonet.NewUDPConn(&wq, ep), dst, "udp", nil)
 	return true
 }
 
-func (f *Forwarder) forward(in net.Conn, dst netip.AddrPort, network string) {
+func (f *Forwarder) forward(in net.Conn, dst netip.AddrPort, network string, socket *tcpip.SocketOptions) {
 	defer func() { <-f.slots }()
 	defer in.Close()
 	if dst == diagnostic {
@@ -206,16 +207,26 @@ func (f *Forwarder) forward(in net.Conn, dst netip.AddrPort, network string) {
 			size = freeTCPChunk
 		}
 	}
-	extend := func() {
-		until := time.Now().Add(ttl)
+	extend := func() time.Time {
+		now := time.Now()
+		until := now.Add(ttl)
 		_ = in.SetDeadline(until)
 		_ = out.SetDeadline(until)
+		return now
 	}
 	extend()
 	pipe := func(to, from net.Conn, down bool) {
 		buf := make([]byte, size)
 		var screen tcpScreen
 		var traffic transfer
+		var activity sendActivity
+		if down && socket != nil {
+			defer func() {
+				if !activity.next.IsZero() {
+					f.windows.forget(socket)
+				}
+			}()
+		}
 		if f.free != nil {
 			traffic = f.free.transfer(dst.Addr(), down)
 		}
@@ -233,7 +244,10 @@ func (f *Forwarder) forward(in net.Conn, dst netip.AddrPort, network string) {
 						return
 					}
 				}
-				extend()
+				now := extend()
+				if down && socket != nil && activity.due(now, n) {
+					f.windows.observe(socket, now)
+				}
 				if wrote, e := to.Write(buf[:n]); e != nil || wrote != n {
 					closeBoth()
 					return

@@ -188,7 +188,7 @@ func TestFreeBlockedPayloadDoesNotReachOrigin(t *testing.T) {
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
-				f.forward(local, netip.MustParseAddrPort("93.184.216.34:443"), trial.protocol)
+				f.forward(local, netip.MustParseAddrPort("93.184.216.34:443"), trial.protocol, nil)
 			}()
 			_ = app.SetDeadline(time.Now().Add(2 * time.Second))
 			_ = origin.SetDeadline(time.Now().Add(2 * time.Second))
@@ -237,7 +237,7 @@ func TestFreeSharedTCPAndUDP(t *testing.T) {
 		for i, protocol := range []string{"tcp", "tcp", "udp", "udp"} {
 			f.slots <- struct{}{}
 			app, local := net.Pipe()
-			go f.forward(local, netip.MustParseAddrPort("93.184.216.34:443"), protocol)
+			go f.forward(local, netip.MustParseAddrPort("93.184.216.34:443"), protocol, nil)
 			src, dst := app, <-peers
 			if i%2 == 1 {
 				src, dst = dst, src

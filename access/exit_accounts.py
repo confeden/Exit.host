@@ -20,7 +20,7 @@ DEVICE_CONTEXT = b"Exit.host Android v1\n"
 ROOM_CONTEXT = b"Exit.host group v1\n"
 EDGE_CONTEXT = b"Exit.host gateway v1\n"
 MAX_DEVICES = 5
-MAX_ONLINE = 20
+MAX_ONLINE = 40
 LEASE_SECONDS = 90
 
 

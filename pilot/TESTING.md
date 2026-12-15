@@ -47,8 +47,64 @@ increased by 9957 bytes in both directions combined over the observation.
 The screen was briefly awakened during the interval. This is a single
 device observation and cannot establish a battery cost or delivery bound.
 
+On the next interval with 0.5.1 the screen was briefly awakened again.
+After eight hours the job was still waiting in deep idle. At 8 h 8 min
+58 s Android started it in a maintenance window, then stopped it 365 ms
+later because its constraints were no longer met. No successful check
+was recorded. The app's Wi-Fi totals increased by 15977 bytes. Opening
+Home nine minutes later left the attempt time and byte counters unchanged.
+After the 15-minute retry delay, a second foreground visit coincided with
+a successful job. The successful checks were 8 h 24 min 54 s apart.
+The scheduler's requested interval is not a delivery guarantee.
+
 Local gateway tests simulate lost acknowledgements, explicit denials,
 expiring reservations and a registry outage. They bound the release
 retry to a single additional attempt. The registry test recreates a
 device reservation before the delayed release and verifies that the new
 reservation can still renew.
+
+## Shared admission and concurrent transfers
+
+The registry now admits forty simultaneous devices across the pool.
+Five linked devices per account remain independent of admission. In an
+isolated database, two issuers submitted 49 competing requests. Forty
+were admitted and nine were refused. Renewal, repeated release, expiry
+and reuse of a returned slot passed. All twelve access tests and 187
+storefront tests passed. In a 20-minute production observation the pool
+had 20 to 24 occupied slots. In 113 of 121 snapshots it exceeded the old
+limit of twenty. No synthetic accounts were used to fill the live pool.
+
+The Go race suite passed. A separate Linux loopback test kept forty
+independent client stacks connected over a mixture of both transports.
+Each client verified eight parallel downloads totalling 20 MiB, 34 small
+TCP exchanges on a persistent connection and four synthetic DNS replies.
+Two runs each verified 800 MiB, 1360 exchanges, 160 DNS answers and all
+forty renewals and releases. An in-memory pipe replaced each origin.
+Neither run lost packets at the measured virtual interfaces. Inner TCP
+retransmissions still occurred. These are local results with a simulated
+registry, not measurements of mobile or public server throughput.
+
+We also ran the gateway in a separate process pinned to one CPU. An
+initial mixed run with 40 clients and 320 parallel downloads reached
+100% of that CPU. One client's batch was 4384 bytes short at the
+60-second deadline. All forty leases still renewed and were released.
+Four subsequent runs of the same load with extra counters passed, two
+mixed and one per transport. Peak process RSS ranged from 233 to 235 MiB.
+Three of the four runs recorded drops at the gateway's virtual interface.
+Forty available places do not imply that forty simultaneous heavy users
+will have the same performance as a lightly loaded pool.
+
+With the same CPU allocation, we kept all forty clients connected.
+Eight clients started eight downloads each. All three runs
+(mixed and one per transport) verified 160 MiB each, 1360 short exchanges,
+160 DNS responses and forty renewals and releases. During transfers and
+keepalives the gateway averaged 11–14% of one CPU with one-second peaks
+near 93%. Its peak RSS was 83–110 MiB. The 95th percentile of short
+exchange times ranged from 1.13 to 5.23 ms on loopback.
+
+In the shutdown fixture forty simultaneous releases previously started
+at once. A second test reproduced shutdown returning before a detached
+release finished. With request pacing, the forty releases completed in
+8.1 seconds with at most eight requests outstanding and a simulated
+100 ms response time. The outage fixture checked bounded shutdown. The
+test clock also covered simultaneous renewal and cancellation in the queue.

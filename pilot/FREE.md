@@ -5,7 +5,7 @@
 [Account activation](../access/) is permanent and recoverable through the
 same Telegram account. The number of accounts is unrestricted. A person
 can link five devices and must explicitly choose a device to replace
-before adding a sixth. The separate public trial has twenty simultaneous
+before adding a sixth. The separate public trial has forty simultaneous
 device slots across all community nodes. Activation, sign-in and preflight
 do not spend an online slot. PAID is not on sale.
 
@@ -15,12 +15,27 @@ required before handling application data. The old private operator-paired
 gateway still has only one stack per process. Both shipping constructors
 use the [FREE policy](gateway/free.go). Only a local benchmark can omit it.
 
+The [gateway](gateway/community.go) shares its registry request budget
+across devices. A short burst can start immediately. A larger set of
+renewals or releases is spread out before signing. An orderly shutdown
+waits for releases already in progress, including those for devices
+removed from the active map. If the registry is unreachable, outstanding
+reservations still expire. Restarting a gateway can interrupt open sockets.
+
 ## Sustained transfers
 
 The implementation measures bytes without decrypting an application
 stream. It estimates sustained use and cannot tell the exact size of a
 file, separate every request on a multiplexed connection, or reliably
 recognize a particular video site.
+
+Each device has a bounded packet queue. Its [active TCP downloads](gateway/send_window.go)
+share a send window. A socket joins after 64 KiB of downstream data.
+The byte count starts over after a second of inactivity.
+The window is recalculated from recent writes without a timer per socket.
+An idle download gives up its share on the next sweep. This controls
+how much data can accumulate before transmission. The sustained-use
+policy below accounts for bytes separately.
 
 | Resource | Enforced behavior |
 |---|---|

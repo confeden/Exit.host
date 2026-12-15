@@ -132,10 +132,10 @@ class AccountsTest(unittest.TestCase):
         self.west = ed25519.Ed25519PrivateKey.generate()
         self.nodes["west"] = b64(self.west.public_key().public_bytes_raw())
         users = []
-        for actor in range(1, 22):
+        for actor in range(1, MAX_ONLINE + 2):
             self.claim(actor)
             users.append((self.bind(actor), secrets.token_urlsafe(24)))
-        for index, pair in enumerate(users[:20]):
+        for index, pair in enumerate(users[:MAX_ONLINE]):
             self.lease(*pair, node="east" if index % 2 == 0 else "west")
         for node in ("east", "west"):
             with self.assertRaisesRegex(AccessError, "full"):
@@ -146,8 +146,8 @@ class AccountsTest(unittest.TestCase):
             self.lease(*users[-1], "probe", "west")
         self.lease(*users[0], "release", "east")
         self.lease(*users[-1], node="west")
-        self.assertEqual(len(self.db.q("SELECT * FROM exit_slots")), 20)
-        self.assertEqual(self.claim(23)["count"], 22)
+        self.assertEqual(len(self.db.q("SELECT * FROM exit_slots")), MAX_ONLINE)
+        self.assertEqual(self.claim(MAX_ONLINE + 3)["count"], MAX_ONLINE + 2)
 
     def test_duplicate_release_after_reconnect_preserves_new_reservation(self):
         self.claim(42)
@@ -259,7 +259,7 @@ class AccountsTest(unittest.TestCase):
         with ThreadPoolExecutor(8) as pool:
             result=list(pool.map(run, fixtures))
         self.assertEqual(result.count("full"),1)
-        self.assertEqual(result.count(LEASE_SECONDS),20)
+        self.assertEqual(result.count(LEASE_SECONDS), MAX_ONLINE)
         overflow = fixtures.pop(result.index("full"))
         self.assertTrue(self.mobile(overflow[0],"status")["full"])
         self.assertFalse(self.mobile(fixtures[0][0],"status")["full"])

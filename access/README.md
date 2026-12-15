@@ -37,7 +37,7 @@ clipboard. Confirming a changed roster requires fresh sign-in. Account
 recovery still depends on control of the Telegram account.
 
 There is **no account-count ceiling**. The registration limit of five keys
-per account and the pilot capacity of twenty live devices across all nodes
+per account and the pilot capacity of forty live devices across all nodes
 are separate. Capacity checks do not reserve a place. A lease is obtained
 on activation and renewed while the device is online. A stale release
 cannot remove a later lease. Normal disconnects release after a short

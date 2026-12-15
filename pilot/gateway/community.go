@@ -30,16 +30,20 @@ type Community struct {
 	mu       sync.Mutex
 	peers    map[DeviceID]*tenant
 	closed   bool
+	retiring sync.WaitGroup
 	lease    LeaseFunc
 	resolve  Resolve
 	dir      func() ([]byte, int64, error)
 	attempts *rate.Limiter
+	registry *rate.Limiter
+	pending  chan struct{}
 	grace    time.Duration
 }
 
 func NewCommunity(lease LeaseFunc, resolve Resolve, dir func() ([]byte, int64, error)) *Community {
 	return &Community{peers: make(map[DeviceID]*tenant), lease: lease, resolve: resolve,
-		dir: dir, attempts: rate.NewLimiter(6, 24), grace: 7 * time.Second}
+		dir: dir, attempts: rate.NewLimiter(6, 24), grace: 7 * time.Second,
+		registry: rate.NewLimiter(4, 8), pending: make(chan struct{}, 8)}
 }
 
 type tenant struct {
@@ -118,7 +122,34 @@ func (c *Community) enter(key DeviceID) *tenant {
 func (t *tenant) call(action string) (time.Duration, error) {
 	ctx, cancel := context.WithTimeout(t.ctx, 4*time.Second)
 	defer cancel()
-	return t.owner.lease(ctx, t.device, t.ticket, action)
+	return t.request(ctx, action)
+}
+
+const (
+	expiryMargin   = 2 * time.Second
+	releaseTimeout = 3 * time.Second
+)
+
+// HTTP/2 multiplexes many requests on a single connection. Bound both
+// outstanding requests and their start rate across the node. Wait before
+// signing so queued operations keep fresh timestamps and nonces.
+func (t *tenant) request(ctx context.Context, action string) (time.Duration, error) {
+	c := t.owner
+	select {
+	case c.pending <- struct{}{}:
+		defer func() { <-c.pending }()
+	case <-ctx.Done():
+		return 0, errUnavailable
+	}
+	if err := c.registry.Wait(ctx); err != nil || ctx.Err() != nil {
+		return 0, errUnavailable
+	}
+	if action == "release" {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, releaseTimeout)
+		defer cancel()
+	}
+	return c.lease(ctx, t.device, t.ticket, action)
 }
 
 func (t *tenant) probe() error {
@@ -192,7 +223,7 @@ func (t *tenant) arm(start time.Time, ttl time.Duration) {
 	if t.expiry != nil {
 		t.expiry.Stop()
 	}
-	deadline := start.Add(ttl - 2*time.Second)
+	deadline := start.Add(ttl - expiryMargin)
 	t.until = deadline
 	t.expiry = time.AfterFunc(time.Until(deadline), func() {
 		t.mu.Lock()
@@ -274,6 +305,9 @@ func (t *tenant) dispose() {
 	if t.idle != nil {
 		t.idle.Stop()
 	}
+	// Close must also await a disposal that has already left the map.
+	c.retiring.Add(1)
+	defer c.retiring.Done()
 	delete(c.peers, t.device)
 	c.mu.Unlock()
 	t.mu.Lock()
@@ -296,11 +330,16 @@ func (t *tenant) dispose() {
 // afresh. The registry only removes the original device, node and ticket, so
 // a late retry cannot remove a new reservation after a lost acknowledgement.
 func (t *tenant) release(until time.Time) {
-	const timeout = 3 * time.Second
+	// A full node takes up to ten seconds to start forty releases with
+	// an empty burst allowance. The network timeout starts after queuing.
+	deadline := time.Now().Add(12 * time.Second)
+	if end := until.Add(expiryMargin); end.Before(deadline) {
+		deadline = end
+	}
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
 	send := func() error {
-		ctx, cancel := context.WithTimeout(context.Background(), timeout)
-		defer cancel()
-		_, err := t.owner.lease(ctx, t.device, t.ticket, "release")
+		_, err := t.request(ctx, "release")
 		return err
 	}
 	err := send()
@@ -308,9 +347,9 @@ func (t *tenant) release(until time.Time) {
 		return
 	}
 	delay := 200*time.Millisecond + jitter.N(400*time.Millisecond)
-	if errors.Is(err, errUnavailable) && time.Until(until) > delay+timeout {
+	if errors.Is(err, errUnavailable) && ctx.Err() == nil && time.Until(until) > delay+releaseTimeout {
 		time.Sleep(delay)
-		if time.Now().Before(until) && send() == nil {
+		if ctx.Err() == nil && time.Now().Before(until) && send() == nil {
 			log.Print("Lease release recovered on retry.")
 			return
 		}
@@ -331,4 +370,7 @@ func (c *Community) Close() {
 		wg.Go(t.dispose)
 	}
 	wg.Wait()
+	// Admission has stopped and each peer in the snapshot has passed
+	// the removal lock. No further disposals can join the wait group.
+	c.retiring.Wait()
 }
