@@ -149,6 +149,17 @@ class AccountsTest(unittest.TestCase):
         self.assertEqual(len(self.db.q("SELECT * FROM exit_slots")), 20)
         self.assertEqual(self.claim(23)["count"], 22)
 
+    def test_duplicate_release_after_reconnect_preserves_new_reservation(self):
+        self.claim(42)
+        key = self.bind(42)
+        old, fresh = secrets.token_urlsafe(24), secrets.token_urlsafe(24)
+        self.lease(key, old)
+        self.lease(key, old, "release")
+        self.lease(key, fresh)
+        self.lease(key, old, "release")
+        self.assertEqual(len(self.db.q("SELECT * FROM exit_slots")), 1)
+        self.lease(key, fresh, "renew")
+
     def test_private_callback_and_replay(self):
         key = new_key()
         data = self.start(key, 9)

@@ -100,6 +100,87 @@ func TestCommunityRevocationAndOutage(t *testing.T) {
 	}
 }
 
+func TestCommunityReleaseRetry(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		first     error
+		expiring  bool
+		wantCalls int
+	}{
+		{"success", nil, false, 1},
+		{"temporary", errUnavailable, false, 2},
+		{"denied", ErrDenied, false, 1},
+		{"expiring", errUnavailable, true, 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var calls int
+				var firstTicket string
+				start := time.Now()
+				c := NewCommunity(func(ctx context.Context, key DeviceID, ticket, action string) (time.Duration, error) {
+					if action != "release" || key != (DeviceID{7}) || ticket == "" || ctx.Err() != nil {
+						t.Fatal("unexpected release request")
+					}
+					calls++
+					if calls == 1 {
+						firstTicket = ticket
+						return 0, tt.first
+					}
+					if ticket != firstTicket || time.Since(start) < 100*time.Millisecond {
+						t.Fatal("retry must retain the old ticket and back off")
+					}
+					return 0, nil
+				}, answer, nil)
+				x := c.enter(DeviceID{7})
+				x.arm(start, 90*time.Second)
+				if tt.expiring {
+					time.Sleep(87*time.Second + 950*time.Millisecond)
+				}
+				x.dispose()
+				x.dispose()
+				c.Close()
+				if calls != tt.wantCalls {
+					t.Fatalf("release requests: got %d, want %d", calls, tt.wantCalls)
+				}
+			})
+		})
+	}
+}
+
+func TestCommunityReleaseRetryBounded(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var calls int
+		c := NewCommunity(func(ctx context.Context, key DeviceID, ticket, action string) (time.Duration, error) {
+			calls++
+			<-ctx.Done()
+			return 0, errUnavailable
+		}, answer, nil)
+		x := c.enter(DeviceID{5})
+		start := time.Now()
+		x.arm(start, 90*time.Second)
+		c.Close()
+		if calls != 2 || time.Since(start) > 7*time.Second {
+			t.Fatalf("outage: %d attempts over %v", calls, time.Since(start))
+		}
+	})
+}
+
+func TestCommunityRejectedReleaseIsFinal(t *testing.T) {
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, status := range []int{400, 403, 409, 429} {
+		client := &http.Client{Transport: postFunc(func(req *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(strings.Repeat("x", 512)))}, nil
+		})}
+		_, err := issuer("test", key, client)(t.Context(), DeviceID{8}, strings.Repeat("a", 32), "release")
+		if err != ErrDenied {
+			t.Errorf("release response %d must be final", status)
+		}
+	}
+}
+
 func TestCommunityIsolatesDevicesAndReleasesSlots(t *testing.T) {
 	server, err := pki.New(true)
 	if err != nil {

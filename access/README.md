@@ -41,8 +41,10 @@ per account and the pilot capacity of twenty live devices across all nodes
 are separate. Capacity checks do not reserve a place. A lease is obtained
 on activation and renewed while the device is online. A stale release
 cannot remove a later lease. Normal disconnects release after a short
-grace period. A registry outage can delay reconnection until the existing
-lease expires, up to 90 seconds. A device removal takes effect on the
+grace period. The gateway retries a temporary release failure once if
+enough time remains. Each request is signed separately and names the
+original reservation. A registry outage can still delay reconnection
+until the lease expires, up to 90 seconds. A device removal takes effect on the
 next authorization check or lease expiry.
 
 The registry stores the Telegram account ID, claim time, bound public-key

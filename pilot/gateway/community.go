@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"log"
+	jitter "math/rand/v2"
 	"net/http"
 	"sync"
 	"time"
@@ -277,6 +278,7 @@ func (t *tenant) dispose() {
 	c.mu.Unlock()
 	t.mu.Lock()
 	leased := t.expiry != nil
+	until := t.until
 	if leased {
 		t.expiry.Stop()
 	}
@@ -286,14 +288,34 @@ func (t *tenant) dispose() {
 		f.Close()
 	}
 	if leased {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		t.release(until)
+	}
+}
+
+// Retry a lost release once, outside all locks. The issuer signs each request
+// afresh. The registry only removes the original device, node and ticket, so
+// a late retry cannot remove a new reservation after a lost acknowledgement.
+func (t *tenant) release(until time.Time) {
+	const timeout = 3 * time.Second
+	send := func() error {
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
-		// If release cannot reach the authority, its original expiry still
-		// bounds the reservation. A stale release can never evict a new ticket.
-		if _, err := c.lease(ctx, t.device, t.ticket, "release"); err != nil {
-			log.Print("Lease release failed. Reservation will expire.")
+		_, err := t.owner.lease(ctx, t.device, t.ticket, "release")
+		return err
+	}
+	err := send()
+	if err == nil {
+		return
+	}
+	delay := 200*time.Millisecond + jitter.N(400*time.Millisecond)
+	if errors.Is(err, errUnavailable) && time.Until(until) > delay+timeout {
+		time.Sleep(delay)
+		if time.Now().Before(until) && send() == nil {
+			log.Print("Lease release recovered on retry.")
+			return
 		}
 	}
+	log.Print("Lease release failed. Reservation will expire.")
 }
 
 func (c *Community) Close() {

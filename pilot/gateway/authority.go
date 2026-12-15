@@ -61,6 +61,10 @@ func issuer(node string, private ed25519.PrivateKey, client *http.Client) LeaseF
 			return 0, errUnavailable
 		}
 		defer r.Body.Close()
+		if action == "release" && r.StatusCode >= 400 && r.StatusCode < 500 && r.StatusCode != http.StatusRequestTimeout {
+			// A refused or rate-limited release must not trigger another request.
+			return 0, ErrDenied
+		}
 		raw, err := io.ReadAll(io.LimitReader(r.Body, 257))
 		if err != nil || len(raw) > 256 {
 			return 0, errUnavailable
