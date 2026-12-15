@@ -83,7 +83,10 @@ release is available. If notifications are enabled, a quiet notification
 can also start the update. Only a tap starts the APK download.
 
 One persisted, network-constrained Android job requests a check every
-three hours. Opening Home can catch up on a missed check. Android can delay
+three hours. Opening Home can catch up on a missed check. From 0.5.2,
+if a scheduled attempt failed or was interrupted and the last success
+is stale, Home can retry immediately with the other primary source.
+Further opens share the usual 15-minute retry delay. Android can delay
 jobs during sleep, after a force stop or under manufacturer restrictions.
 There is no exact alarm, permanent update service or hard delivery deadline.
 The release asset and Nova catalog alternate as the first source. The

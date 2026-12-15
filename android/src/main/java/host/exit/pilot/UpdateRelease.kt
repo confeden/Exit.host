@@ -69,10 +69,14 @@ internal object UpdatePolicy {
     fun allowed(url: URL) = url.protocol == "https" && url.host.lowercase() in hosts &&
         url.userInfo == null && (url.port == -1 || url.port == 443)
 
-    fun due(now: Long, lastSuccess: Long, lastAttempt: Long, scheduled: Boolean): Boolean {
+    fun due(now: Long, lastSuccess: Long, lastAttempt: Long, scheduled: Boolean,
+            previousJob: Boolean = false): Boolean {
         fun elapsed(previous: Long, interval: Long) =
             previous <= 0 || previous > now || now-previous >= interval
-        return elapsed(lastAttempt,15L*60*1000) &&
+        // Android can withdraw the job's network while the metadata is in
+        // flight. Let Home retry once, then throttle any further opens.
+        val catchUp = !scheduled && previousJob && lastAttempt > lastSuccess
+        return (catchUp || elapsed(lastAttempt,15L*60*1000)) &&
             elapsed(lastSuccess,if (scheduled) CHECK_INTERVAL/2 else CHECK_INTERVAL)
     }
 

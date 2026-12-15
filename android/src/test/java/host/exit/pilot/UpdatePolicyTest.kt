@@ -54,6 +54,19 @@ class UpdatePolicyTest {
         assertTrue(UpdatePolicy.due(now,now+1,now+1,false))
     }
 
+    @Test fun stoppedBackgroundCheckDoesNotBlockOneForegroundCatchUp() {
+        val success = 1_000_000_000L
+        val stopped = success + 29_338_367L // Observed on Android 9 after a long idle interval.
+        val opened = stopped + 1000
+        assertTrue(UpdatePolicy.due(opened,success,stopped,scheduled=false,previousJob=true))
+        assertFalse(UpdatePolicy.due(opened,success,stopped,scheduled=true,previousJob=true))
+        assertFalse(UpdatePolicy.due(opened+1,success,opened,scheduled=false,previousJob=false))
+        assertFalse(UpdatePolicy.due(opened+1,success,opened,scheduled=true,previousJob=false))
+        assertFalse(UpdatePolicy.due(opened,stopped,stopped,scheduled=false,previousJob=true))
+        assertFalse(UpdatePolicy.due(opened,stopped-60000,stopped,scheduled=false,previousJob=true))
+        assertTrue(UpdatePolicy.due(opened+15*60*1000,success,opened,scheduled=false,previousJob=false))
+    }
+
     @Test fun onlyHttpsOnReleaseHosts() {
         for (address in listOf(UPDATE_FEED,NOVA_FEED,API_FEED,NOVA_APK,
             "https://s3.ru1.storage.beget.cloud/b/asset", "https://s3.spb.sprinthost.ru/b/asset",

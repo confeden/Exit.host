@@ -57,6 +57,16 @@ After the 15-minute retry delay, a second foreground visit coincided with
 a successful job. The successful checks were 8 h 24 min 54 s apart.
 The scheduler's requested interval is not a delivery guarantee.
 
+For 0.5.2 a regression test reproduced the missed foreground check with
+the previous scheduling policy. After the change, Home can try the other
+primary source once when a scheduled attempt failed and the last success
+is stale. The Mi A1 debug test exercised the real preference writes with
+a synthetic clock. It verified the source change, suppression of repeated
+opens and normal backoff without modifying the release job. The 22 JVM
+tests, debug and release lint, screen checks and signature checks against
+the three existing 0.5.1 feeds passed. This does not change when Android
+allows a sleeping phone to use the network.
+
 Local gateway tests simulate lost acknowledgements, explicit denials,
 expiring reservations and a registry outage. They bound the release
 retry to a single additional attempt. The registry test recreates a

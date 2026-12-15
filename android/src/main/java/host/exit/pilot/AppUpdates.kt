@@ -13,6 +13,7 @@ import android.app.job.JobService
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
@@ -26,6 +27,17 @@ import java.security.cert.CertificateFactory
 import java.util.concurrent.Executors
 
 internal val Context.updates get() = (applicationContext as ExitApp).updates
+
+internal fun SharedPreferences.updateDue(now: Long, job: Boolean) =
+    UpdatePolicy.due(now,getLong("success",0),getLong("attempt",0),job,getBoolean("attemptFromJob",false))
+
+// Called only by the serialized check worker once a network is available.
+// Persist the attempt and advance the source together, even if Android stops the job.
+internal fun SharedPreferences.beginUpdateCheck(now: Long, job: Boolean): Boolean {
+    val mirrorFirst = getBoolean("mirror",false)
+    edit().putLong("attempt",now).putBoolean("attemptFromJob",job).putBoolean("mirror",!mirrorFirst).apply()
+    return mirrorFirst
+}
 
 internal class AppUpdates(val app: Application) {
     companion object {
@@ -157,14 +169,12 @@ internal class AppUpdates(val app: Application) {
                 val known = cached()
                 report(known)
                 val now = System.currentTimeMillis()
-                if (http.stopped || !UpdatePolicy.due(now,prefs.getLong("success",0),
-                        prefs.getLong("attempt",0),job)) return@execute
+                if (http.stopped || !prefs.updateDue(now,job)) return@execute
                 if (app.getSystemService(ConnectivityManager::class.java).activeNetwork == null) {
                     retry = true
                     return@execute
                 }
-                val mirror = prefs.getBoolean("mirror",false)
-                prefs.edit().putLong("attempt",now).putBoolean("mirror",!mirror).apply()
+                val mirror = prefs.beginUpdateCheck(now,job)
                 val found = http.latest(signingKey,mirror,known?.code ?: version)
                 if (found == null) {
                     retry = true

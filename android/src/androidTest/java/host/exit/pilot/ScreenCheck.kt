@@ -29,11 +29,13 @@ class ScreenCheck : Instrumentation() {
     private var step = "start"
     private var sourcesOnly = false
     private var archiveCheck = false
+    private var scheduleOnly = false
 
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
         sourcesOnly = arguments?.getString("releaseSources") == "true"
         archiveCheck = arguments?.getString("releaseArchive") == "true"
+        scheduleOnly = arguments?.getString("updateSchedule") == "true"
         start()
     }
 
@@ -45,6 +47,12 @@ class ScreenCheck : Instrumentation() {
     override fun onStart() {
         val result = Bundle()
         try {
+            if (scheduleOnly) {
+                checkUpdateSchedule()
+                result.putString("updateSchedule","ok")
+                finish(Activity.RESULT_OK,result)
+                return
+            }
             if (sourcesOnly || archiveCheck) {
                 sources(result)
                 finish(Activity.RESULT_OK,result)
@@ -135,6 +143,29 @@ class ScreenCheck : Instrumentation() {
         } catch (e: Exception) {
             result.putString("check","failed at $step (${e.javaClass.simpleName})")
             finish(Activity.RESULT_CANCELED,result)
+        }
+    }
+
+    // Real Android preferences, a synthetic clock and no network or job overrides.
+    private fun checkUpdateSchedule() {
+        step = "check interrupted update"
+        check(targetContext.packageName == "host.exit.pilot")
+        val prefs = targetContext.getSharedPreferences("screen_check_schedule",0)
+        val stale = 1_000_000_000L
+        val now = stale + 3*CHECK_INTERVAL
+        try {
+            check(prefs.edit().clear().putLong("success",stale).putLong("attempt",stale).commit())
+            check(prefs.updateDue(now,true))
+            check(!prefs.beginUpdateCheck(now,true))
+            check(!prefs.updateDue(now+1,true))
+            check(prefs.updateDue(now+1,false))
+            check(prefs.beginUpdateCheck(now+1,false))
+            check(!prefs.updateDue(now+2,false) && !prefs.updateDue(now+2,true))
+            check(prefs.updateDue(now+1+15*60*1000,false))
+            check(prefs.edit().putLong("success",now+1).commit())
+            check(!prefs.updateDue(now+1+15*60*1000,false))
+        } finally {
+            check(prefs.edit().clear().commit())
         }
     }
 
