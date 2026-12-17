@@ -108,14 +108,23 @@ func (c *Continuity) advertise(w http.ResponseWriter) {
 	}
 }
 
+func (c *Continuity) acceptsRequest(r *http.Request) bool {
+	return c != nil && c.target.IsValid() && r.RequestURI == pilot.ContinuityPath &&
+		len(r.Header.Values(pilot.ContinuityHeader)) == 1 && c.accepts(r)
+}
+
 func (c *Continuity) serve(w http.ResponseWriter, r *http.Request) {
-	if c == nil || !c.target.IsValid() || r.RequestURI != pilot.ContinuityPath ||
-		len(r.Header.Values(pilot.ContinuityHeader)) != 1 || !c.accepts(r) ||
-		!c.busy.CompareAndSwap(false, true) {
+	if !c.acceptsRequest(r) || !c.busy.CompareAndSwap(false, true) {
 		http.NotFound(w, r)
 		return
 	}
 	defer c.busy.Store(false)
+	c.serveApproved(w, r)
+}
+
+// The private hub admits one bridge globally. Community callers apply
+// that guard independently per authenticated device.
+func (c *Continuity) serveApproved(w http.ResponseWriter, r *http.Request) {
 	expiry, err := c.current()
 	if err != nil {
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)

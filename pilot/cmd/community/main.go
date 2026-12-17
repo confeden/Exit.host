@@ -2,15 +2,18 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net/netip"
 	"os"
@@ -31,9 +34,11 @@ func run() error {
 	name := flag.String("host", "", "expected DNS identity")
 	node := flag.String("node", "", "registry key ID")
 	listen := flag.String("listen", "", "comma-separated numeric TCP/UDP endpoints")
+	mesh := flag.String("mesh", "", "fixed peer configuration and separate peer identity")
+	backups := flag.Bool("check-registry-backups", false, "verify each fixed backup TLS path without sending a registry request")
 	check := flag.Bool("check", false, "verify the local identity and signed directory, then exit")
 	flag.Parse()
-	if *dir == "" || !pilot.ValidName(*name) || *node == "" {
+	if *dir == "" || !pilot.ValidName(*name) || *node == "" || (*backups && (!*check || *mesh == "" || *init)) {
 		return errors.New("missing server configuration")
 	}
 	path := func(s string) string { return filepath.Join(*dir, s) }
@@ -110,14 +115,61 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	c := gateway.NewCommunity(lease, gateway.NewResolver(), directory)
+	defer c.Close()
+	if *mesh != "" {
+		peer, err := tls.LoadX509KeyPair(filepath.Join(*mesh, "peer.crt"), filepath.Join(creds, "peer.key"))
+		if err != nil || peer.Leaf == nil || len(peer.Leaf.DNSNames) != 1 ||
+			peer.Leaf.DNSNames[0] != *node+".mesh.invalid" || time.Now().Before(peer.Leaf.NotBefore) ||
+			!time.Now().Before(peer.Leaf.NotAfter) {
+			return errors.New("invalid peer identity")
+		}
+		data, err := os.ReadFile(filepath.Join(*mesh, "neighbors.json"))
+		if err != nil || len(data) > 16384 {
+			return errors.New("missing peer configuration")
+		}
+		dec := json.NewDecoder(bytes.NewReader(data))
+		dec.DisallowUnknownFields()
+		var config gateway.MeshConfig
+		if dec.Decode(&config) != nil || dec.Decode(new(any)) != io.EOF {
+			return errors.New("invalid peer configuration")
+		}
+		read := func() (pilot.Directory, error) {
+			raw, err := os.ReadFile(path("directory.txt"))
+			if err != nil {
+				return pilot.Directory{}, err
+			}
+			return pilot.Verify(raw, root, "community", rev, time.Now())
+		}
+		current, err := read()
+		if err != nil {
+			return err
+		}
+		listed := false
+		for _, path := range current.Paths {
+			for _, ep := range endpoints {
+				if path.ID == config.Local && path.Host == *name && path.Port == ep.Port() && path.Protocol == pilot.WebSocket {
+					listed = true
+				}
+			}
+		}
+		if !listed {
+			return errors.New("peer port not served here")
+		}
+		if err := c.ConfigureMesh(config, peer, cert.Certificate[0], read); err != nil {
+			return err
+		}
+		if err := c.ConfigureRegistryBackups(*node, key, *backups); err != nil {
+			return err
+		}
+	}
 	if *check {
 		fmt.Println("verified directory revision", rev)
 		return nil
 	}
-	c := gateway.NewCommunity(lease, gateway.NewResolver(), directory)
-	defer c.Close()
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	monitorResources(ctx, c)
 	stopped := make(chan error, len(endpoints))
 	for _, ep := range endpoints {
 		listener, err := c.Listen(ep.String(), cert)
@@ -133,6 +185,7 @@ func run() error {
 			}
 		}()
 	}
+	go c.RunMesh(ctx)
 	log.Println("Community listeners ready")
 	select {
 	case <-ctx.Done():

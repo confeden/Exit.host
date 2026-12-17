@@ -224,7 +224,16 @@ func Start(fd int32, raw, root, der []byte, region string, floor int64, previous
 	if file == nil {
 		return nil, errors.New("missing interface")
 	}
-	tun := &packetInterface{current: file}
+	return startEngine(&packetInterface{current: file}, raw, root, der, region, floor, previousExit, platform)
+}
+
+// StartPending verifies the route before a fresh manual connection takes
+// over Android traffic. Supply its first descriptor through ReplaceInterface.
+func StartPending(raw, root, der []byte, region string, floor int64, platform Platform) (*Engine, error) {
+	return startEngine(pendingInterface(), raw, root, der, region, floor, "", platform)
+}
+
+func startEngine(tun *packetInterface, raw, root, der []byte, region string, floor int64, previousExit string, platform Platform) (*Engine, error) {
 	d, err := pilot.Verify(raw, root, region, floor, time.Now())
 	if err != nil {
 		_ = tun.Close()
@@ -236,6 +245,9 @@ func Start(fd int32, raw, root, der []byte, region string, floor int64, previous
 		return nil, err
 	}
 	dial = dial.WithDiscovery()
+	if region == "community" {
+		dial = dial.WithRouteHistory(previousExit)
+	}
 	preferPreviousExit(d.Paths, previousExit)
 	client, err := pilot.Start(tun, dial, d, func(s pilot.Status) {
 		b, err := json.Marshal(s)
@@ -271,7 +283,22 @@ func (e *Engine) RestoreHints(raw, hints []byte, floor int64) error {
 	return e.dial.RestoreHints(hints, d)
 }
 
+func (e *Engine) RouteHints() ([]byte, error) { return e.dial.RouteHints() }
+
+func (e *Engine) RestoreRouteHints(raw, hints []byte, floor int64) error {
+	d, err := pilot.Verify(raw, e.root, e.region, floor, time.Now())
+	if err != nil {
+		return err
+	}
+	return e.dial.RestoreRouteHints(hints, d)
+}
+
 func (e *Engine) Networks(preferred, spare int64) error { return e.client.Networks(preferred, spare) }
+func (e *Engine) NetworkClasses(preferred int64, primary string, spare int64, secondary string) error {
+	e.dial.RadioClasses(preferred, primary, spare, secondary)
+	return e.client.Networks(preferred, spare)
+}
+
 func (e *Engine) Apply(raw []byte, minimum int64) error {
 	d, err := pilot.Verify(raw, e.root, e.region, minimum, time.Now())
 	if err != nil {

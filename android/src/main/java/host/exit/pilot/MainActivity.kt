@@ -308,7 +308,12 @@ class MainActivity : Activity() {
             portal.state(phase)
             if (online) offerNotifications()
         }
-        val caption = if (running) "Отключить" else if (loaded && !ready && !needsAccess) "Повторить" else "Подключить"
+        val caption = when {
+            state.preparing -> "Отменить"
+            running -> "Отключить"
+            phase == "unreachable" || (loaded && !ready && !needsAccess) -> "Повторить"
+            else -> "Подключить"
+        }
         if (lastRunning != running || action.contentDescription != caption) {
             lastRunning = running
             action.contentDescription = caption
@@ -370,6 +375,7 @@ class MainActivity : Activity() {
     private fun service(action: String) {
         val intent = Intent(this,TunnelService::class.java).setAction(action)
         starting = action == TunnelService.START
+        if (starting) intent.putExtra(TunnelService.MANUAL, true)
         render(Session.state)
         try {
             if (starting && Build.VERSION.SDK_INT >= 26) startForegroundService(intent)

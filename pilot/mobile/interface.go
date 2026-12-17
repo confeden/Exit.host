@@ -16,6 +16,12 @@ type packetInterface struct {
 	switching chan struct{}
 }
 
+// On a fresh manual connection there is no previous TUN. Sleep on the
+// ordinary replacement barrier until Android installs one or cancels setup.
+func pendingInterface() *packetInterface {
+	return &packetInterface{switching: make(chan struct{})}
+}
+
 func (p *packetInterface) begin() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -47,7 +53,7 @@ func (p *packetInterface) finish(next io.ReadWriteCloser) error {
 	close(p.switching)
 	p.switching = nil
 	p.mu.Unlock()
-	if next != nil {
+	if next != nil && old != nil {
 		// Closing the old descriptor only releases our duplicate. The
 		// replacement is already live and must never be rolled back here.
 		_ = old.Close()

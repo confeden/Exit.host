@@ -12,7 +12,9 @@ import (
 	"log"
 	jitter "math/rand/v2"
 	"net/http"
+	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"exit.host/pilot"
@@ -27,41 +29,73 @@ type LeaseFunc func(context.Context, DeviceID, string, string) (time.Duration, e
 var ErrDenied = errors.New("device unavailable")
 
 type Community struct {
-	mu       sync.Mutex
-	peers    map[DeviceID]*tenant
-	closed   bool
-	retiring sync.WaitGroup
-	lease    LeaseFunc
-	resolve  Resolve
-	dir      func() ([]byte, int64, error)
-	attempts *rate.Limiter
-	registry *rate.Limiter
-	pending  chan struct{}
-	grace    time.Duration
+	mesh        *communityMesh
+	mu          sync.Mutex
+	peers       map[DeviceID]*tenant
+	closed      bool
+	retiring    sync.WaitGroup
+	drainBudget atomic.Int64
+	lease       LeaseFunc
+	forward     func(*Hub) (*Forwarder, error)
+	resolve     Resolve
+	dir         func() ([]byte, int64, error)
+	attempts    *rate.Limiter
+	registry    *rate.Limiter
+	pending     chan struct{}
+	grace       time.Duration
+	resources   atomic.Int64 // Highest sampled cgroup memory or file descriptor percentage.
+	renewals    atomic.Int64 // Estimated registry operations per second, in millionths.
+}
+
+const registryRate = 4
+
+// SetResourceUse does not evict an owner. A new device can try a different
+// signed gateway while this one needs headroom for its existing sessions.
+func (c *Community) SetResourceUse(percent int64) {
+	c.resources.Store(min(int64(100), max(int64(0), percent)))
+}
+
+func (c *Community) pressure() int64 {
+	// Leave at least one quarter of the registry budget for probes,
+	// promotions, retries and release. A shorter lease costs more to keep.
+	renew := c.renewals.Load() * 100 / (registryRate * 1_000_000)
+	return max(c.resources.Load()*100/80, renew*100/75)
+}
+
+func (c *Community) loadLevel() int64 {
+	// Quantize renewal demand and only include memory/FD pressure once
+	// headroom is low. An idle process may retain a reusable heap.
+	used := c.renewals.Load() * 100 / (registryRate * 750_000)
+	if c.resources.Load() >= 60 {
+		used = max(used, c.pressure())
+	}
+	return min(int64(100), used/5*5)
 }
 
 func NewCommunity(lease LeaseFunc, resolve Resolve, dir func() ([]byte, int64, error)) *Community {
-	return &Community{peers: make(map[DeviceID]*tenant), lease: lease, resolve: resolve,
+	return &Community{peers: make(map[DeviceID]*tenant), lease: lease, resolve: resolve, forward: NewForwarder,
 		dir: dir, attempts: rate.NewLimiter(6, 24), grace: 7 * time.Second,
-		registry: rate.NewLimiter(4, 8), pending: make(chan struct{}, 8)}
+		registry: rate.NewLimiter(registryRate, 8), pending: make(chan struct{}, 8)}
 }
 
 type tenant struct {
-	owner  *Community
-	device DeviceID
-	ticket string
-	ctx    context.Context
-	cancel context.CancelFunc
-	hub    *Hub
+	bridging atomic.Bool
+	owner    *Community
+	device   DeviceID
+	ticket   string
+	ctx      context.Context
+	cancel   context.CancelFunc
+	hub      *Hub
 	// Protected by Community.mu.
 	users int
 	idle  *time.Timer
 	// Probe, lease acquisition and expiry are serialized per public key.
-	mu       sync.Mutex
-	verified bool
-	fwd      *Forwarder
-	until    time.Time
-	expiry   *time.Timer
+	mu          sync.Mutex
+	verified    bool
+	fwd         *Forwarder
+	until       time.Time
+	expiry      *time.Timer
+	renewalCost int64
 }
 
 func validDevice(s tls.ConnectionState) error {
@@ -104,9 +138,9 @@ func (c *Community) enter(key DeviceID) *tenant {
 		t.users++
 		return t
 	}
-	// Includes candidates still proving their account. The authoritative
-	// online limit is shared across servers and applied on promotion.
-	if len(c.peers) >= 40 || !c.attempts.Allow() {
+	// Existing sessions above keep their own hub even under pressure.
+	// Limit unverified work separately from the cost of live devices.
+	if c.pressure() >= 100 || len(c.pending) == cap(c.pending) || !c.attempts.Allow() {
 		return nil
 	}
 	var ticket [24]byte
@@ -169,8 +203,31 @@ func (t *tenant) probe() error {
 
 func (c *Community) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.TLS == nil || validDevice(*r.TLS) != nil || r.Host != r.TLS.ServerName ||
-		!pilot.ValidName(r.Host) || (r.URL.Path != pilot.IPPath && r.URL.Path != pilot.StreamPath &&
-		r.URL.Path != pilot.DirectoryPath) {
+		!pilot.ValidName(r.Host) {
+		http.Error(w, "unavailable", http.StatusForbidden)
+		return
+	}
+	var entry *Continuity
+	switch r.URL.Path {
+	case meshPath, registryPath:
+		if c.mesh == nil {
+			http.NotFound(w, r)
+			return
+		}
+		c.peerStatus(w, r)
+		return
+	case pilot.ContinuityPath:
+		if c.mesh == nil {
+			http.NotFound(w, r)
+			return
+		}
+		entry = c.mesh.match(r)
+		if entry == nil {
+			http.NotFound(w, r)
+			return
+		}
+	case pilot.IPPath, pilot.StreamPath, pilot.DirectoryPath:
+	default:
 		http.Error(w, "unavailable", http.StatusForbidden)
 		return
 	}
@@ -184,6 +241,16 @@ func (c *Community) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if t.probe() != nil {
 		http.Error(w, "unavailable", http.StatusForbidden)
 		return
+	}
+	if entry != nil {
+		t.serveEntry(w, r, entry)
+		return
+	}
+	if r.URL.Path != pilot.DirectoryPath {
+		w.Header().Set(pilot.LoadHeader, strconv.FormatInt(c.loadLevel(), 10))
+		if c.mesh != nil && c.mesh.source(r) == nil {
+			c.mesh.advertise(w, key)
+		}
 	}
 	t.hub.ServeHTTP(w, r)
 }
@@ -200,13 +267,16 @@ func (t *tenant) activate() error {
 		}
 		return nil
 	}
+	if t.owner.pressure() >= 100 {
+		return errUnavailable
+	}
 	start := time.Now()
 	ttl, err := t.call("acquire")
 	if err != nil || ttl < 10*time.Second || ttl > 5*time.Minute {
 		return ErrDenied
 	}
 	t.arm(start, ttl)
-	f, err := NewForwarder(t.hub)
+	f, err := t.owner.forward(t.hub)
 	if err != nil {
 		t.cancel()
 		go t.dispose()
@@ -223,6 +293,9 @@ func (t *tenant) arm(start time.Time, ttl time.Duration) {
 	if t.expiry != nil {
 		t.expiry.Stop()
 	}
+	cost := int64(time.Second * 1_000_000 / (ttl / 3))
+	t.owner.renewals.Add(cost - t.renewalCost)
+	t.renewalCost = cost
 	deadline := start.Add(ttl - expiryMargin)
 	t.until = deadline
 	t.expiry = time.AfterFunc(time.Until(deadline), func() {
@@ -315,6 +388,8 @@ func (t *tenant) dispose() {
 	until := t.until
 	if leased {
 		t.expiry.Stop()
+		c.renewals.Add(-t.renewalCost)
+		t.renewalCost = 0
 	}
 	f := t.fwd
 	t.mu.Unlock()
@@ -330,9 +405,9 @@ func (t *tenant) dispose() {
 // afresh. The registry only removes the original device, node and ticket, so
 // a late retry cannot remove a new reservation after a lost acknowledgement.
 func (t *tenant) release(until time.Time) {
-	// A full node takes up to ten seconds to start forty releases with
-	// an empty burst allowance. The network timeout starts after queuing.
-	deadline := time.Now().Add(12 * time.Second)
+	// A large simultaneous shutdown needs extra time for the paced queue.
+	// Individual releases and small outages keep their short deadline.
+	deadline := time.Now().Add(max(12*time.Second, time.Duration(t.owner.drainBudget.Load())))
 	if end := until.Add(expiryMargin); end.Before(deadline) {
 		deadline = end
 	}
@@ -360,6 +435,8 @@ func (t *tenant) release(until time.Time) {
 func (c *Community) Close() {
 	c.mu.Lock()
 	c.closed = true
+	budget := time.Duration(len(c.peers))*time.Second/registryRate + 2*time.Second
+	c.drainBudget.Store(int64(min(30*time.Second, budget)))
 	list := make([]*tenant, 0, len(c.peers))
 	for _, t := range c.peers {
 		list = append(list, t)

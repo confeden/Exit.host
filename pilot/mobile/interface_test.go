@@ -7,6 +7,7 @@ import (
 	"os"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -19,6 +20,44 @@ type blockedRead struct {
 func (r *blockedRead) Read(b []byte) (int, error) {
 	r.once.Do(func() { close(r.start) })
 	return r.Conn.Read(b)
+}
+
+func TestFirstInterfaceWaitsForActivation(t *testing.T) {
+	for _, action := range []string{"attach", "stop"} {
+		t.Run(action, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p := pendingInterface()
+				defer p.Close()
+				done := make(chan error, 1)
+				var packet [1]byte
+				go func() { _, err := p.Read(packet[:]); done <- err }()
+				synctest.Wait()
+				if len(done) != 0 {
+					t.Fatal("read returned before attach or shutdown")
+				}
+				a, b := net.Pipe()
+				defer b.Close()
+				if action == "stop" {
+					if p.Close() != nil || <-done != os.ErrClosed || p.finish(a) == nil {
+						t.Fatal("revived cancelled startup")
+					}
+					if _, err := b.Read(packet[:]); err != io.EOF {
+						t.Fatal("late descriptor still open", err)
+					}
+					return
+				}
+				if err := p.finish(a); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := b.Write([]byte{7}); err != nil {
+					t.Fatal(err)
+				}
+				if err := <-done; err != nil || packet[0] != 7 {
+					t.Fatal("first packet after attach", err)
+				}
+			})
+		})
+	}
 }
 
 func TestChangeInterfaceInFlight(t *testing.T) {

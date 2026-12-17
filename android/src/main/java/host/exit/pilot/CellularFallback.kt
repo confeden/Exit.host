@@ -62,7 +62,7 @@ internal class CellularFallback(
     private val activate = Runnable {
         armed = false
         if (Build.VERSION.SDK_INT >= 28 && !trial && request == null && hasWifi() &&
-            state.phase in listOf("connecting", "waiting") && demandAge() < 20000L && cellularAvailable()) {
+            state.seeking && demandAge() < 20000L && cellularAvailable()) {
             val spec = NetworkRequest.Builder()
                 .addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR)
                 .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
@@ -135,7 +135,7 @@ internal class CellularFallback(
             n.networkHandle == state.handle && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
         }
         state = next
-        if (next.phase == "connecting" || next.phase == "waiting") {
+        if (next.seeking) {
             if (!armed && !trial && request == null && hasWifi() && cellularAvailable()) {
                 // Schedule the first eligible instant. A one-shot callback
                 // fired during the cooldown must not lose the request.

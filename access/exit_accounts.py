@@ -20,7 +20,8 @@ DEVICE_CONTEXT = b"Exit.host Android v1\n"
 ROOM_CONTEXT = b"Exit.host group v1\n"
 EDGE_CONTEXT = b"Exit.host gateway v1\n"
 MAX_DEVICES = 5
-MAX_ONLINE = 40
+# No shared admission ceiling. A numeric override is used by capacity drills.
+MAX_ONLINE = None
 LEASE_SECONDS = 90
 
 
@@ -165,6 +166,8 @@ class Accounts:
         return digest("".join(row["handle"] for row in ids).encode("ascii"))
 
     def _full(self, key, now):
+        if MAX_ONLINE is None:
+            return False
         return self.db.q1("SELECT COUNT(*) AS n FROM exit_slots WHERE expires>? AND device<>?",
                           (now, key))["n"] >= MAX_ONLINE
 

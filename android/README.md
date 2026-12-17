@@ -132,3 +132,12 @@ a sleeping phone. A failed check cannot extend validity. After expiry
 the separately enrolled root can verify a higher DNS revision. The phone
 also stores bounded address hints for previously authenticated gateways
 under its own no-backup directory. They never bypass certificate checks.
+
+FREE remembers successful port and transport combinations separately for
+Wi-Fi, cellular and other connections. The bounded history stays in the
+same private no-backup directory. It contains hashed signed endpoint keys,
+timestamps, setup times and reliability scores. Network handles, Wi-Fi
+names and browsing destinations are excluded. Entries expire after seven
+days and are filtered against the verified directory on reload. Only a
+completed activation counts as a success. Canceled attempts do not count
+against a route. The signed catalog remains the source of allowed paths.

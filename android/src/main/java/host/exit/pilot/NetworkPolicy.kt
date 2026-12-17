@@ -5,6 +5,15 @@ package host.exit.pilot
 // validation check can change during handoff without any loss of service.
 internal object NetworkPolicy {
     const val FIRST_WIFI_REVIEW_MS = 30000L
+    // Cover a 5 s attempt already running on Wi-Fi, a 12 s constrained
+    // radio attempt and its 3.5 s activation. Never renew on a callback.
+    const val FIRST_CONNECTION_MS = 22000L
+
+    // Android 7 through 9 support always-on but do not expose its state
+    // to the service. Keep the existing guard on those releases.
+    fun prepareBeforeRouting(manual: Boolean, sdk: Int, alwaysOn: Boolean, lockdown: Boolean) =
+        manual && sdk !in 24..28 && !alwaysOn && !lockdown
+
     fun rank(wifi: Boolean, cellular: Boolean, validated: Boolean, unmetered: Boolean,
              selected: Boolean, trial: Boolean, reserve: Boolean): Int =
         (if (trial) 16 else 0) +

@@ -190,6 +190,16 @@ internal object Enrollment {
         atomicWrite(File(context.noBackupFilesDir, "gateway-hints.json"), data)
     }
 
+    fun readRouteHints(context: Context): ByteArray? {
+        val file = File(context.noBackupFilesDir, "route-hints.json")
+        return if (file.exists()) bounded(file, 16384) else null
+    }
+
+    fun saveRouteHints(context: Context, data: ByteArray) {
+        require(data.size in 2..16384)
+        atomicWrite(File(context.noBackupFilesDir, "route-hints.json"), data)
+    }
+
     private fun digest(b: ByteArray): String = MessageDigest.getInstance("SHA-256")
         .digest(b).joinToString("") { "%02x".format(it) }
 }

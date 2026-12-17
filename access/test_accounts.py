@@ -4,6 +4,7 @@ import secrets
 import sqlite3
 import threading
 import unittest
+from unittest.mock import patch
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 
@@ -128,14 +129,40 @@ class AccountsTest(unittest.TestCase):
         self.assertEqual(len(self.db.q("SELECT * FROM exit_bindings")), 35)
         self.assertFalse(self.db.q("SELECT * FROM exit_slots"))
 
-    def test_two_gateways_share_the_pilot_ceiling_and_cannot_release_another_ticket(self):
+    def test_admission_has_no_pool_or_account_ceiling_and_keeps_device_ownership(self):
+        self.assertIsNone(MAX_ONLINE)
         self.west = ed25519.Ed25519PrivateKey.generate()
         self.nodes["west"] = b64(self.west.public_key().public_bytes_raw())
         users = []
-        for actor in range(1, MAX_ONLINE + 2):
+        for actor in range(1, 51):
+            self.claim(actor)
+            for i in range(MAX_DEVICES):
+                users.append((self.bind(actor), secrets.token_urlsafe(24), "east" if i % 2 else "west"))
+        with ThreadPoolExecutor(8) as pool:
+            leases = list(pool.map(lambda p: self.lease(p[0], p[1], node=p[2])["ttl"], users))
+        self.assertEqual(leases, [LEASE_SECONDS] * 250)
+        self.assertEqual(self.db.q1("SELECT COUNT(*) AS n FROM exit_slots")["n"], 250)
+        key, ticket, owner = users[-1]
+        self.assertFalse(self.mobile(key, "status")["full"])
+        self.assertEqual(self.lease(key, ticket, "probe", "east"), {"ttl": 0})
+        with self.assertRaisesRegex(AccessError, "owned"):
+            self.lease(key, ticket, "acquire", "east")
+        self.lease(key, ticket, "release", "east")
+        self.assertEqual(self.lease(key, ticket, "renew", owner)["ttl"], LEASE_SECONDS)
+        self.now += LEASE_SECONDS + 1
+        self.assertEqual(self.lease(key, ticket, "acquire", "east")["ttl"], LEASE_SECONDS)
+        self.assertEqual(self.db.q1("SELECT COUNT(*) AS n FROM exit_slots")["n"], 1)
+
+    @patch("exit_accounts.MAX_ONLINE", 40)
+    def test_optional_ceiling_and_cross_node_release(self):
+        limit = 40
+        self.west = ed25519.Ed25519PrivateKey.generate()
+        self.nodes["west"] = b64(self.west.public_key().public_bytes_raw())
+        users = []
+        for actor in range(1, limit + 2):
             self.claim(actor)
             users.append((self.bind(actor), secrets.token_urlsafe(24)))
-        for index, pair in enumerate(users[:MAX_ONLINE]):
+        for index, pair in enumerate(users[:limit]):
             self.lease(*pair, node="east" if index % 2 == 0 else "west")
         for node in ("east", "west"):
             with self.assertRaisesRegex(AccessError, "full"):
@@ -146,8 +173,8 @@ class AccountsTest(unittest.TestCase):
             self.lease(*users[-1], "probe", "west")
         self.lease(*users[0], "release", "east")
         self.lease(*users[-1], node="west")
-        self.assertEqual(len(self.db.q("SELECT * FROM exit_slots")), MAX_ONLINE)
-        self.assertEqual(self.claim(MAX_ONLINE + 3)["count"], MAX_ONLINE + 2)
+        self.assertEqual(len(self.db.q("SELECT * FROM exit_slots")), limit)
+        self.assertEqual(self.claim(limit + 3)["count"], limit + 2)
 
     def test_duplicate_release_after_reconnect_preserves_new_reservation(self):
         self.claim(42)
@@ -242,9 +269,11 @@ class AccountsTest(unittest.TestCase):
         self.assertEqual(self.mobile(paid,"status")["tier"],"NONE")
         self.assertEqual(self.mobile(paid,"status")["order"],"order5")
 
+    @patch("exit_accounts.MAX_ONLINE", 40)
     def test_online_pool_and_expiry(self):
+        limit = 40
         fixtures = []
-        for n in range(MAX_ONLINE+1):
+        for n in range(limit+1):
             actor = 100 + n//5
             self.claim(actor)
             fixtures.append((self.bind(actor), secrets.token_urlsafe(24)))
@@ -259,7 +288,7 @@ class AccountsTest(unittest.TestCase):
         with ThreadPoolExecutor(8) as pool:
             result=list(pool.map(run, fixtures))
         self.assertEqual(result.count("full"),1)
-        self.assertEqual(result.count(LEASE_SECONDS), MAX_ONLINE)
+        self.assertEqual(result.count(LEASE_SECONDS), limit)
         overflow = fixtures.pop(result.index("full"))
         self.assertTrue(self.mobile(overflow[0],"status")["full"])
         self.assertFalse(self.mobile(fixtures[0][0],"status")["full"])

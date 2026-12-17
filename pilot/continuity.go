@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -17,14 +18,21 @@ import (
 const (
 	ContinuityHeader   = "Exit-Continuity"
 	ContinuityH3Header = "Exit-Continuity-H3"
+	BackupHeader       = "Exit-Backup"
+	BackupH3Header     = "Exit-Backup-H3"
+	LoadHeader         = "Exit-Load"
 	ContinuityPath     = "/continuity"
 	ContinuityProtocol = "exit-continuity-v1"
 	entrySetupLimit    = 1500 * time.Millisecond
 )
 
-// An authenticated exit may nominate one other listed ingress. The offer
-// contains only two path IDs. It can never introduce an address or key.
-type entryOffers struct{ tls, h3 string }
+// An authenticated exit may nominate two other listed gateways. Each
+// offer contains only path IDs, never a new address or key.
+type entryOffers struct {
+	tls, h3, backup, backupH3 string
+	load                      int
+	measured                  bool
+}
 
 // Only an early attempt on the interrupted radio can briefly postpone
 // borrowing cellular. The peer must have accepted the authenticated
@@ -60,7 +68,10 @@ func readOffers(h http.Header) entryOffers {
 		}
 		return ""
 	}
-	return entryOffers{one(ContinuityHeader), one(ContinuityH3Header)}
+	value, err := strconv.Atoi(one(LoadHeader))
+	return entryOffers{tls: one(ContinuityHeader), h3: one(ContinuityH3Header),
+		backup: one(BackupHeader), backupH3: one(BackupH3Header), load: value,
+		measured: err == nil && value >= 0 && value <= 100}
 }
 
 func offers(l Link) entryOffers {
@@ -78,12 +89,20 @@ func offers(l Link) entryOffers {
 // TLS entry available for networks that cannot carry datagrams. Require
 // both offers to reference the same signed exit and entry socket.
 func (c cooldown) handoverEntries(d Directory, owner Path, network int64, hints entryOffers, now time.Time) []Route {
-	p, ok := continuityPath(d, owner, hints.tls)
+	entries := c.pairedEntries(d, owner, network, hints.tls, hints.h3, now)
+	if len(entries) == 0 && hints.backup != "" {
+		entries = c.pairedEntries(d, owner, network, hints.backup, hints.backupH3, now)
+	}
+	return entries
+}
+
+func (c cooldown) pairedEntries(d Directory, owner Path, network int64, streamID, datagramID string, now time.Time) []Route {
+	p, ok := continuityPath(d, owner, streamID)
 	if !ok || p.via.Protocol != WebSocket {
 		return nil
 	}
 	var result []Route
-	if q, ok := c.entryRoute(d, owner, network, hints.h3, now); ok &&
+	if q, ok := c.entryRoute(d, owner, network, datagramID, now); ok &&
 		q.Path.via.Protocol == Masque && q.Path.ID == p.ID && q.Path.via.gatewayID() == p.via.gatewayID() &&
 		q.Path.via.Host == p.via.Host && q.Path.via.Port == p.via.Port && q.Path.via.Address == p.via.Address {
 		result = append(result, q)
@@ -227,6 +246,13 @@ func (c cooldown) withContinuity(choices []Route, d Directory, previous *Route, 
 	r, ok := c.recoveryEntry(d, previous.Path, choices[0].Network, offer, now)
 	if !ok {
 		return choices
+	}
+	if offer.backup != "" && until.Sub(now) > entrySetupLimit+time.Second {
+		backup := entryOffers{tls: offer.backup, h3: offer.backupH3}
+		if spare, ok := c.recoveryEntry(d, previous.Path, choices[0].Network, backup, now); ok &&
+			spare.Path.via.gatewayID() != r.Path.via.gatewayID() {
+			return slices.Insert(choices, 1, r, spare)
+		}
 	}
 	return slices.Insert(choices, 1, r)
 }

@@ -5,9 +5,9 @@
 [Account activation](../access/) is permanent and recoverable through the
 same Telegram account. The number of accounts is unrestricted. A person
 can link five devices and must explicitly choose a device to replace
-before adding a sixth. The separate public trial has forty simultaneous
-device slots across all community nodes. Activation, sign-in and preflight
-do not spend an online slot. PAID is not on sale.
+before adding a sixth. All five may connect simultaneously. The registry
+has no pool-wide device ceiling. A gateway can still be busy. Sign-in and
+preflight do not acquire a forwarding lease. PAID is not on sale.
 
 Each community gateway allocates a separate [hub and forwarding
 stack](gateway/community.go) for each admitted device. A valid lease is

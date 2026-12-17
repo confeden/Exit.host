@@ -149,8 +149,8 @@ internal class UpdateInstall(private val updates: AppUpdates) {
                     val connection = Session.state
                     check(updates.prefs.edit().putInt("session",id).putLong("target",release.code)
                         .putLong("started",System.currentTimeMillis())
-                        .putBoolean("reconnect",connection.running)
-                        .putString("reconnectExit",connection.exitPath.takeIf { connection.running }).commit())
+                        .putBoolean("reconnect",connection.resumeAfterUpdate)
+                        .putString("reconnectExit",connection.exitPath.takeIf { connection.resumeAfterUpdate }).commit())
                     session.commit(callback.intentSender)
                 }
             } catch (e: Exception) {

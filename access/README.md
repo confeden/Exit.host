@@ -36,9 +36,10 @@ package. The web server never needs the fragment. No secret is put on the
 clipboard. Confirming a changed roster requires fresh sign-in. Account
 recovery still depends on control of the Telegram account.
 
-There is **no account-count ceiling**. The registration limit of five keys
-per account and the pilot capacity of forty live devices across all nodes
-are separate. Capacity checks do not reserve a place. A lease is obtained
+There is **no account-count or pool-wide online ceiling**. Each account
+can link five devices and use all five at once. A device has one active
+owner at a time. Gateways can decline new work under resource pressure.
+Preflight does not reserve a place. A lease is obtained
 on activation and renewed while the device is online. A stale release
 cannot remove a later lease. Normal disconnects release after a short
 grace period. The gateway retries a temporary release failure once if

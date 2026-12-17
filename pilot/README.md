@@ -34,11 +34,31 @@ gateway owns the TCP and UDP flows independently of those outer sockets.
 | An address changes | Resolve the signed host over network-bound DoH. A failed address can trigger the other family and a fresh lookup. A legacy profile tries its signed literal before resolving the exact certificate name within that family. |
 | A signed profile expires or is revoked | Stop forwarding and leave the guard interface installed. An expired profile cannot authorize a connection. A newer signed TXT can bootstrap the enrolled app. An empty profile has no gateway origins. |
 
-At most two connection attempts race, normally 300 ms apart with a 5 s
-deadline per attempt. Low first-hop bandwidth estimates relax these limits
-to 1.2 s and 12 s. A successful route is remembered for its network handle.
-A short offline interval can retain the previous exit as a preference.
-Socket protection or binding failure aborts that attempt.
+At most two connection attempts race. A normal FREE cold start with more
+than two choices starts its second attempt after 180 ms. Unknown paths
+get two seconds, with a five-second retry after the other choices if the
+first attempt timed out. A previous owner and learned slow links keep
+five seconds from the outset. Other ordinary races use 300 ms and five
+seconds. Low first-hop bandwidth estimates allow 1.2 s and 12 s. Socket
+protection or binding failure aborts that attempt.
+
+For each radio class, the app ranks signed paths by recent reliability
+and setup time. A failed path moves behind fresh choices for ten minutes.
+The first round spreads attempts across gateways and alternates available
+transports. Ties use a stable per-device gateway order, independent of how
+many ports each gateway has. On a busy gateway the app can wait up to
+120 ms for a less loaded, already running contender on the same radio.
+A recent success or package-update hint skips that wait. Load alone never
+moves a live connection. A short offline interval can retain the previous
+exit as a preference.
+
+On a cold start, adding a radio keeps the first connection attempts alive.
+The next free slot can try the new radio without waiting behind every path
+on the first one. A removed radio still invalidates its race. A shared
+two-slot limit covers overlapping socket opens during cancellation. After
+immediate transport failures, the initial retry delay is capped at four
+seconds for the first twenty seconds. Admission failures, longer outages
+and active handoffs keep their normal backoff.
 
 On an ordered WebSocket the client sends the full-size challenge and the
 fixed DNS question in consecutive frames. The gateway handles them in
@@ -141,9 +161,45 @@ the end-to-end TLS stream to the same hub without holding its private key.
 ## Keeping a running exit through a second ingress
 
 The pilot can keep the same exit when the phone loses its direct path.
-In the field trials C owned the upstream connections and D was the
-alternate ingress. The separate [catalog ring](MESH.md) carries signed
-metadata only. User traffic never enters the catalog service.
+The separate [catalog ring](MESH.md) carries signed metadata only. User
+traffic never enters the catalog service.
+
+### Community gateways
+
+The shared gateway supports an operator-provisioned peer set. Give each
+node an independent peer client identity. The optional `-mesh` directory
+contains `peer.crt` and `neighbors.json`. The credential directory supplies
+`peer.key` alongside the gateway credentials. Configure one local signed
+WebSocket ID and a fixed address, signed path ID and peer certificate
+digest for each neighbor. The matching HTTP/3 path must be present.
+See [MeshConfig](gateway/community_mesh.go) for the schema.
+
+Over the existing TLS listeners, each gateway checks peer reachability
+and a coarse load indicator. Each side validates a separate credential.
+A neighbor must pass checks in both directions within 40 seconds. An
+unavailable or withdrawn neighbor drops out of new offers. Recovery
+can nominate up to two eligible entries. A phone can reach only the
+original signed owner through an approved pair. Each device gets one
+bridge per entry, with repeated enrollment checks. The exit owns the
+only forwarding lease and the upstream sockets.
+
+Optional registry backups are directional. Each trusted relay has a
+single operator-set HTTPS destination. The requesting gateway still
+verifies the registry certificate inside the authenticated peer stream.
+Switching occurs only while opening a connection, before sending a
+signed request. An active session can still expire if all registry
+paths are unavailable.
+
+There is no shared online-device quota. New admission checks the node's
+renewal demand against its paced registry budget and checks Linux cgroup
+memory and file descriptors. At 80 percent of either resource, admission
+pauses for new devices. Existing owners can renew and change paths.
+Actual capacity depends on traffic, available resources and the registry.
+
+### Private single-device pairs
+
+In the original field trials C owned the upstream connections and D was
+the alternate ingress. For this pairing mode, use the following flags.
 
 1. Configure the same `-continuity-pair` on both gateways. Its value has
    the form `c-wss-8443/d-wss-8443`. Both IDs must name distinct signed

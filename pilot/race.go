@@ -90,6 +90,24 @@ func (c cooldown) spreadRecovery(choices []Route, previous *Route, now time.Time
 
 type openLink func(context.Context, Path, int64) (Link, error)
 
+// A removed radio cancels a whole race. Its socket opens can still be
+// unwinding while the replacement starts, so share the limit across races.
+func limitHandshakes(open openLink) openLink {
+	slots := make(chan struct{}, 2)
+	return func(ctx context.Context, p Path, network int64) (Link, error) {
+		select {
+		case slots <- struct{}{}:
+			defer func() { <-slots }()
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return open(ctx, p, network)
+	}
+}
+
 type attemptError struct {
 	stage string
 	err   error
@@ -104,6 +122,7 @@ type candidate struct {
 	closeOnce         sync.Once
 	overhead          *atomic.Int64
 	probeRTT          time.Duration
+	setup             time.Duration
 	returnBaseline    time.Duration // Only for a measured improvement via another ingress.
 	retriedActivation bool
 	earlyEntry        bool // Prepared during the last health check on the failing radio.
@@ -231,6 +250,7 @@ func (c *candidate) verify(ctx context.Context) error {
 }
 
 func prepare(ctx context.Context, route Route, open openLink, overhead *atomic.Int64) (*candidate, error) {
+	started := time.Now()
 	link, err := open(ctx, route.Path, route.Network)
 	if err != nil {
 		return nil, &attemptError{"transport", err}
@@ -240,6 +260,7 @@ func prepare(ctx context.Context, route Route, open openLink, overhead *atomic.I
 		c.close()
 		return nil, err
 	}
+	c.setup = time.Since(started)
 	return c, nil
 }
 
@@ -250,6 +271,10 @@ func routes(d Directory, networks [2]int64, avoid *Route) []Route {
 }
 
 func rankedRoutes(d Directory, networks [2]int64, avoid *Route, preferred map[int64]Path, active *candidate) []Route {
+	return (*routeHistory)(nil).routes(d, networks, avoid, preferred, active)
+}
+
+func (h *routeHistory) routes(d Directory, networks [2]int64, avoid *Route, preferred map[int64]Path, active *candidate) []Route {
 	var primary, secondary, failed []Route
 	for _, network := range networks {
 		if network == 0 {
@@ -271,6 +296,7 @@ func rankedRoutes(d Directory, networks [2]int64, avoid *Route, preferred map[in
 			anchor = &avoid.Path
 		}
 		known, seen := preferred[network]
+		recentFailures := h.order(group, time.Now(), anchor == nil && !seen)
 		// Prefer continuity on a shared exit, then the last working path on
 		// this network. Neither hint may add a path absent from the directory.
 		rank := func(p Path) int {
@@ -290,6 +316,9 @@ func rankedRoutes(d Directory, networks [2]int64, avoid *Route, preferred map[in
 			first := group[0].Path
 			secondRank := func(p Path) int {
 				score := 0
+				if anchor == nil && recentFailures[p.ID] {
+					score -= 8
+				}
 				if p.Host != first.Host || p.Address.Addr() != first.Address.Addr() {
 					score++
 				}
@@ -307,7 +336,22 @@ func rankedRoutes(d Directory, networks [2]int64, avoid *Route, preferred map[in
 					best = i
 				}
 			}
-			group[1], group[best] = group[best], group[1]
+			if h != nil && anchor == nil {
+				// Move this gateway's alternate transport up without
+				// giving the same gateway two early attempts.
+				for i := 1; i < best; i++ {
+					if group[i].Path.gatewayID() == group[best].Path.gatewayID() {
+						group[i], group[best] = group[best], group[i]
+						best = i
+						break
+					}
+				}
+				next := group[best]
+				copy(group[2:best+1], group[1:best])
+				group[1] = next
+			} else {
+				group[1], group[best] = group[best], group[1]
+			}
 		}
 		if network == networks[0] {
 			primary = group
@@ -471,6 +515,10 @@ func (p *preflight) stop() {
 // A verified standby may wait briefly for an existing TCP owner. No candidate
 // can promote itself or carry application traffic before activation.
 func race(ctx context.Context, choices []Route, open openLink, t timings, overhead *atomic.Int64, early *preflight, preferUntil time.Time) (*candidate, error) {
+	return raceNetworks(ctx, choices, open, t, overhead, early, preferUntil, nil)
+}
+
+func raceNetworks(ctx context.Context, choices []Route, open openLink, t timings, overhead *atomic.Int64, early *preflight, preferUntil time.Time, extra <-chan []Route) (*candidate, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	defer early.stop()
@@ -489,23 +537,66 @@ func race(ctx context.Context, choices []Route, open openLink, t timings, overhe
 	var failure error
 	type attemptResult struct {
 		prepared
-		owner bool
+		owner  bool
+		slot   int
+		route  Route
+		short  bool
+		sticky bool
 	}
 	results := make(chan attemptResult)
 	active, owners := 0, 0
+	var radios [2]int64
+	cold := extra != nil
+	// On an ordinary cold start, rotate silent endpoints sooner. Give
+	// shortened timeouts one full-budget retry after the other choices.
+	fast := cold && t.history != nil && len(choices) > 2
+	shortened := make(map[pathKey]bool)
 	hub := choices[0].Path.gatewayID()
 	start := func() {
-		route := choices[0]
+		slot, next := 0, 0
+		if radios[0] != 0 {
+			slot = 1
+		}
+		// During initial setup, give each available radio one slot.
+		// Keep the signed path order within each radio. A session with
+		// a previous owner still uses its existing continuity policy.
+		if cold && active == 1 {
+			for i, r := range choices {
+				if r.Network != radios[1-slot] {
+					next = i
+					break
+				}
+			}
+		}
+		route := choices[next]
+		radios[slot] = route.Network
 		owner := !preferUntil.IsZero() && route.Path.gatewayID() == hub
 		if owner {
 			owners++
 		}
-		choices = choices[1:]
+		if next == 0 {
+			choices = choices[1:]
+		} else {
+			choices = append(choices[:next], choices[next+1:]...)
+		}
 		claim := early
 		early = nil
+		key := pathKey{route.Network, route.Path.ID}
+		limit := t.on(route.Network).attempt
+		var short, sticky bool
+		if fast && claim == nil && limit == defaults.attempt {
+			full, recent := t.history.startPolicy(route, time.Now())
+			sticky = recent
+			short = !full && !shortened[key]
+			if short {
+				limit = coldAttempt
+				shortened[key] = true
+			}
+		}
 		active++
 		go func() {
 			var result prepared
+			retry := false
 			if claim != nil {
 				select {
 				case result = <-claim.result:
@@ -513,7 +604,6 @@ func race(ctx context.Context, choices []Route, open openLink, t timings, overhe
 					return
 				}
 			} else {
-				limit := t.on(route.Network).attempt
 				if route.Path.via != nil && !preferUntil.IsZero() {
 					// Only emergency recovery has an independent exit waiting
 					// for this slot. A live handoff can use the normal timeout.
@@ -521,10 +611,11 @@ func race(ctx context.Context, choices []Route, open openLink, t timings, overhe
 				}
 				attempt, stop := context.WithTimeout(ctx, limit)
 				result.c, result.err = prepare(attempt, route, open, overhead)
+				retry = short && result.err != nil && attempt.Err() == context.DeadlineExceeded
 				stop()
 			}
 			select {
-			case results <- attemptResult{result, owner}:
+			case results <- attemptResult{result, owner, slot, route, retry, sticky}:
 			case <-ctx.Done():
 				if result.c != nil {
 					result.c.close()
@@ -533,6 +624,9 @@ func race(ctx context.Context, choices []Route, open openLink, t timings, overhe
 		}()
 	}
 	stagger := t.on(choices[0].Network).stagger
+	if fast && stagger == defaults.stagger {
+		stagger = 180 * time.Millisecond
+	}
 	if early != nil && len(choices) > 1 && choices[0].Path.via != nil && choices[1].Path.via != nil {
 		// The early entry already ran during the second migration stagger.
 		// Reuse the slot freed by the failed probe without waiting a third.
@@ -545,12 +639,41 @@ func race(ctx context.Context, choices []Route, open openLink, t timings, overhe
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
+		case joined := <-extra:
+			extra = nil
+			choices = append(choices, joined...)
+			if active < 2 && len(choices) > 0 {
+				timer.Stop()
+				start()
+			}
 		case r := <-results:
 			active--
+			radios[r.slot] = 0
 			if r.owner {
 				owners--
 			}
 			if r.c != nil {
+				// Compare only an already-running standby on the same
+				// radio. Never start another socket for load balancing.
+				if fast && active == 1 && radios[1-r.slot] == r.route.Network &&
+					!r.sticky && t.on(r.route.Network).attempt == defaults.attempt {
+					load := offers(r.c.conn)
+					if load.measured && load.load >= 20 {
+						timer.Reset(120 * time.Millisecond)
+						select {
+						case <-ctx.Done():
+							r.c.close()
+							return nil, ctx.Err()
+						case <-timer.C:
+							return r.c, nil
+						case other := <-results:
+							if other.c != nil {
+								return lessLoaded(r.c, other.c), nil
+							}
+							return r.c, nil
+						}
+					}
+				}
 				if r.owner || owners == 0 || !time.Now().Before(preferUntil) {
 					return r.c, nil
 				}
@@ -573,6 +696,12 @@ func race(ctx context.Context, choices []Route, open openLink, t timings, overhe
 				}
 			}
 			failure = r.err
+			if r.short {
+				choices = append(choices, r.route)
+			}
+			if cold && ctx.Err() == nil && !errors.Is(r.err, context.Canceled) {
+				t.history.record(r.route, 0, false)
+			}
 			if len(choices) > 0 {
 				start()
 			}

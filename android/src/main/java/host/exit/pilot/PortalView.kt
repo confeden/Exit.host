@@ -211,7 +211,8 @@ internal class PortalView(context: Context) : FrameLayout(context) {
     fun state(phase: String) {
         val wasFlowing = flowing
         connected = phase == "online" || phase == "idle" || phase == "handover"
-        flowing = phase == "online" || phase == "handover" || phase == "connecting" || phase == "waiting"
+        flowing = phase == "online" || phase == "handover" || phase == "connecting" ||
+            phase == "checking" || phase == "waiting"
         orbiting = flowing || phase == "stopped"
         val end = if (connected || flowing) 1f else 0f
         if (wasFlowing && flowing) return

@@ -39,13 +39,19 @@ internal data class ViewState(
     val path: String = "",
     val migrations: Int = 0,
     val publicPath: Boolean = false,
-    val exitPath: String = ""
+    val exitPath: String = "",
+    val preparing: Boolean = false
 ) {
+    val seeking: Boolean get() = phase == "checking" || phase == "connecting" || phase == "waiting"
+    val resumeAfterUpdate: Boolean get() = running && !preparing
+
     val title: String get() = when (phase) {
         "online" -> "Подключено"
         "handover" -> "Меняем сеть"
         "idle" -> "В ожидании"
         "connecting" -> "Подключаемся"
+        "checking" -> "Проверяем доступ"
+        "unreachable" -> "Серверы недоступны"
         "waiting" -> "Восстанавливаем связь"
         "capacity" -> "Все места сейчас заняты"
         "unbound" -> "Войдите заново"
@@ -79,6 +85,7 @@ class TunnelService : VpnService() {
         const val START = "host.exit.pilot.START"
         const val STOP = "host.exit.pilot.STOP"
         const val SCOPED = "scope_pilot_only"
+        const val MANUAL = "manual_connection"
         const val PREVIOUS_EXIT = "previous_exit"
         private const val CHANNEL = "vpn"
         private const val NOTICE = 7
@@ -97,6 +104,7 @@ class TunnelService : VpnService() {
     private var selectedPath = ""
     private var previousExit = ""
     private var lastHints: ByteArray? = null
+    private var lastRouteHints: ByteArray? = null
     private var selectedNetwork = 0L
     private var preferredNetwork = 0L
     private var lastUnderlying = 0L
@@ -113,6 +121,12 @@ class TunnelService : VpnService() {
     private var outageChecked = false
     private var tun: ParcelFileDescriptor? = null
     private var engine: Engine? = null
+    private var prepareFirst = false
+    private val firstDeadline = Runnable {
+        if (!stopping && prepareFirst && tun == null) {
+            shutdown(accessHint ?: if (preferredNetwork == 0L) "offline" else "unreachable")
+        }
+    }
     private var revision = 0L
     private var registered = false
     private var scoped = false
@@ -124,13 +138,12 @@ class TunnelService : VpnService() {
     private val onApps: (Map<String, Int>?) -> Unit = { routes ->
         worker.post {
             if (!stopping && routes == null && tun == null) {
-                publish(ViewState("setup-error"))
-                stopSelf()
+                shutdown("setup-error")
             } else if (!stopping && routes != null) {
                 val next = if (scoped) emptyMap() else routes
                 if (tun == null) {
                     desiredApps = next
-                    launch()
+                    if (engine == null) launch()
                 } else if (desiredApps != next) {
                     desiredApps = next
                     applyRetries = 0
@@ -202,14 +215,14 @@ class TunnelService : VpnService() {
         }
     }
 
-    private fun notification(text: String): Notification {
+    private fun notification(text: String, preparing: Boolean = false): Notification {
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         val stop = PendingIntent.getService(this, 1, Intent(this, TunnelService::class.java).setAction(STOP), PendingIntent.FLAG_IMMUTABLE)
         @Suppress("DEPRECATION")
         val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, CHANNEL) else Notification.Builder(this)
         return builder.setSmallIcon(R.drawable.mark).setContentTitle("Exit.host · FREE")
             .setContentText(text).setOngoing(true).setOnlyAlertOnce(true).setContentIntent(open)
-            .addAction(Notification.Action.Builder(null, "Отключить", stop).build()).build()
+            .addAction(Notification.Action.Builder(null, if (preparing) "Отменить" else "Отключить", stop).build()).build()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -223,16 +236,26 @@ class TunnelService : VpnService() {
             stopSelf()
             return START_NOT_STICKY
         }
-        startForeground(NOTICE, notification("Подключаемся"))
         if (!watchingApps) {
             if (intent?.action == START) previousExit = intent.getStringExtra(PREVIOUS_EXIT).orEmpty()
+            val manual = intent?.action == START && intent.getBooleanExtra(MANUAL, false) &&
+                !intent.hasExtra(PREVIOUS_EXIT)
+            prepareFirst = NetworkPolicy.prepareBeforeRouting(manual, Build.VERSION.SDK_INT,
+                Build.VERSION.SDK_INT >= 29 && isAlwaysOn, Build.VERSION.SDK_INT >= 29 && isLockdownEnabled)
             // Only an explicit local instrumentation launch can opt into a
             // single-UID test. Never inherit a scope from the old pilot UI.
             scoped = intent?.action == START && intent.getBooleanExtra(SCOPED, false) &&
                 applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
+            val initial = ViewState(if (prepareFirst) "checking" else "connecting",
+                running = true, scoped = scoped, preparing = prepareFirst)
+            startForeground(NOTICE, notification(initial.title, initial.preparing))
             watchingApps = true
-            Session.post(ViewState("connecting", running = true, scoped = scoped))
+            if (prepareFirst) worker.postDelayed(firstDeadline, NetworkPolicy.FIRST_CONNECTION_MS)
+            Session.post(initial)
             catalog.observeRoutes(onApps)
+        } else {
+            val current = Session.state
+            startForeground(NOTICE, notification(current.title, current.preparing))
         }
         return START_STICKY
     }
@@ -353,14 +376,17 @@ class TunnelService : VpnService() {
                 if (eligible(caps)) networks[network] = caps
             }
             selectNetworks()
-            val (builder, routed) = configuredBuilder()
-            val guard = checkNotNull(builder.establish())
-            tun = guard
-            applied(routed)
+            // Only a new manual start may leave the existing default route
+            // alone. Update recovery and service restarts need the guard now.
+            if (!prepareFirst) installInterface()
             val profile = Enrollment.load(this)
             val platform = AndroidPlatform(manager, this) { raw -> worker.post { if (!stopping) report(raw) } }
-            engine = Mobile.start(ParcelFileDescriptor.dup(guard.fileDescriptor).detachFd(),
-                profile.raw, profile.root, profile.device, profile.region, profile.revision, previousExit, platform)
+            engine = if (prepareFirst) {
+                Mobile.startPending(profile.raw, profile.root, profile.device, profile.region, profile.revision, platform)
+            } else {
+                Mobile.start(ParcelFileDescriptor.dup(checkNotNull(tun).fileDescriptor).detachFd(),
+                    profile.raw, profile.root, profile.device, profile.region, profile.revision, previousExit, platform)
+            }
             try {
                 Enrollment.readHints(this)?.let {
                     checkNotNull(engine).restoreHints(profile.raw, it, profile.revision)
@@ -368,6 +394,16 @@ class TunnelService : VpnService() {
                 }
             } catch (e: Exception) {
                 Log.w("ExitPilot", "Endpoint cache rejected. Resolving signed names.")
+            }
+            if (profile.region == "community") {
+                try {
+                    Enrollment.readRouteHints(this)?.let {
+                        checkNotNull(engine).restoreRouteHints(profile.raw, it, profile.revision)
+                        lastRouteHints = it
+                    }
+                } catch (e: Exception) {
+                    Log.w("ExitPilot", "Route history rejected. Using signed routes.")
+                }
             }
             // A second start command can overwrite Android's sticky restart
             // policy. Reload only inside the service that owns this tunnel.
@@ -387,9 +423,21 @@ class TunnelService : VpnService() {
             selectNetworks()
         } catch (e: Exception) {
             Log.e("ExitPilot", "Tunnel initialization failed: ${e.javaClass.simpleName}")
-            publish(ViewState("setup-error", scoped = scoped, running = tun != null))
-            if (tun == null) stopSelf()
+            if (tun == null) shutdown("setup-error")
+            else publish(ViewState("setup-error", scoped = scoped, running = true))
         }
+    }
+
+    private fun installInterface() {
+        val (builder, routed) = configuredBuilder()
+        val guard = checkNotNull(builder.establish())
+        tun = guard
+        if (prepareFirst) {
+            checkNotNull(engine).replaceInterface(ParcelFileDescriptor.dup(guard.fileDescriptor).detachFd())
+            worker.removeCallbacks(firstDeadline)
+            prepareFirst = false
+        }
+        applied(routed)
     }
 
     private fun eligible(c: NetworkCapabilities) =
@@ -416,20 +464,22 @@ class TunnelService : VpnService() {
         }
         val first = order.firstOrNull()
         val preferred = first?.key?.networkHandle ?: 0L
+        fun radio(caps: NetworkCapabilities?) = when {
+            caps == null -> "none"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "cellular"
+            else -> "other"
+        }
+        val kind = radio(first?.value)
+        val second = order.getOrNull(1)
         if (scoped && preferred != preferredNetwork) {
-            val kind = when {
-                first == null -> "none"
-                first.value.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
-                first.value.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "cellular"
-                else -> "other"
-            }
             Log.i("ExitTrial", "preferred=$kind trial=${trialHandle != 0L} reserve=${reserve.preferred} " +
                 "current_eligible=${order.any { it.key.networkHandle == selectedNetwork }}")
         }
         preferredNetwork = preferred
         updateUnderlying()
         try {
-            engine?.networks(preferred, order.getOrNull(1)?.key?.networkHandle ?: 0L)
+            engine?.networkClasses(preferred, kind, second?.key?.networkHandle ?: 0L, radio(second?.value))
         } catch (e: Exception) {
             Log.e("ExitPilot", "Network update failed")
             publish(ViewState("interface-error", scoped = scoped, running = true))
@@ -517,6 +567,25 @@ class TunnelService : VpnService() {
         parked = data.optString("Phase") == "idle"
         selectedNetwork = handle
         selectedPath = data.optString("Path")
+        val phase = data.getString("Phase")
+        if (prepareFirst && phase == "online") {
+            // The core verified transport, MTU, DNS and server admission.
+            // Install exactly once with the latest app exclusions.
+            if (network == null || network in blocked || networks[network]?.permitsTransport() != true) return
+            try {
+                installInterface()
+            } catch (e: Exception) {
+                Log.e("ExitPilot", "First interface failed: " + e.javaClass.simpleName)
+                shutdown("setup-error")
+                return
+            }
+        } else if (prepareFirst && (phase == "revoked" || phase == "interface-error")) {
+            shutdown(phase)
+            return
+        } else if (prepareFirst && phase == "offline" && preferredNetwork != 0L) {
+            // The core starts offline before it consumes the initial snapshot.
+            return
+        }
         updateUnderlying()
         val caps = network?.let { networks[it] }
         val label = when {
@@ -525,12 +594,15 @@ class TunnelService : VpnService() {
             caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "Мобильная сеть"
             else -> "Сеть"
         }
-        val phase = data.getString("Phase")
-        val shown = if (phase == "waiting") accessHint ?: phase else phase
+        val shown = when {
+            prepareFirst && (phase == "connecting" || phase == "waiting") -> "checking"
+            phase == "waiting" -> accessHint ?: phase
+            else -> phase
+        }
         publish(ViewState(shown, data.optString("Protocol"), label,
             data.optInt("Recoveries"), data.optLong("HandoverMS"), scoped, true,
             selectedNetwork, selectedPath, data.optInt("Migrations"), data.optBoolean("PublicPath"),
-            data.optString("Owner").ifEmpty { selectedPath }))
+            data.optString("Owner").ifEmpty { selectedPath }, preparing = prepareFirst))
         when (data.getString("Phase")) {
             "online" -> {
                 outageChecked = false
@@ -544,6 +616,7 @@ class TunnelService : VpnService() {
                 } catch (e: Exception) {
                     Log.w("ExitPilot", "Could not persist endpoint hints")
                 }
+                saveRouteHints()
                 checkDirectory()
             }
             "connecting" -> if (!fetching && SystemClock.elapsedRealtime() >= nextRefresh) {
@@ -582,6 +655,10 @@ class TunnelService : VpnService() {
                     view.optBoolean("full") -> "capacity"
                     else -> null
                 }
+                if (prepareFirst && accessHint != null) {
+                    shutdown(checkNotNull(accessHint))
+                    return@post
+                }
                 val state = Session.state
                 if (state.running && state.phase == "waiting" && accessHint != null) {
                     publish(state.copy(phase=checkNotNull(accessHint)))
@@ -598,7 +675,7 @@ class TunnelService : VpnService() {
 
     private fun notifyIfAllowed(text: String) {
         if (Build.VERSION.SDK_INT < 33 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
-            PackageManager.PERMISSION_GRANTED) notices.notify(NOTICE, notification(text))
+            PackageManager.PERMISSION_GRANTED) notices.notify(NOTICE, notification(text, prepareFirst))
     }
 
     override fun onRevoke() {
@@ -607,15 +684,28 @@ class TunnelService : VpnService() {
         shutdown()
     }
 
+    private fun saveRouteHints() {
+        try {
+            val data = engine?.routeHints() ?: return
+            if (data.isNotEmpty() && !data.contentEquals(lastRouteHints)) {
+                Enrollment.saveRouteHints(this, data)
+                lastRouteHints = data
+            }
+        } catch (e: Exception) {
+            Log.w("ExitPilot", "Could not persist route history")
+        }
+    }
+
     // Android also binds this service while its TUN is installed. Waiting for
     // onDestroy to close the interface would keep both alive after stopSelf.
-    private fun shutdown() {
+    private fun shutdown(finalPhase: String = "stopped") {
         if (!closing.compareAndSet(false, true)) return
         stopping = true
         Handler(Looper.getMainLooper()).post { catalog.removeRoutes(onApps) }
         worker.removeCallbacks(reapply)
         worker.removeCallbacks(restorePreference)
         worker.removeCallbacks(scheduledRefresh)
+        worker.removeCallbacks(firstDeadline)
         worker.post {
             // Serialize detachment with launch even if stop arrived mid-start.
             Session.trialNetwork = null
@@ -626,6 +716,7 @@ class TunnelService : VpnService() {
                 try { manager.unregisterNetworkCallback(callback) }
                 catch (e: IllegalArgumentException) { Log.w("ExitPilot", "Network callback was already removed") }
             }
+            saveRouteHints()
             try { engine?.close() }
             catch (e: Exception) { Log.e("ExitPilot", "Transport cleanup failed") }
             finally {
@@ -636,7 +727,7 @@ class TunnelService : VpnService() {
                 @Suppress("DEPRECATION")
                 stopForeground(true)
                 stopSelf()
-                Session.post(ViewState(if (revoked) "revoked-by-system" else "stopped", scoped = scoped))
+                Session.post(ViewState(if (revoked) "revoked-by-system" else finalPhase, scoped = scoped))
                 thread.quitSafely()
             }
         }

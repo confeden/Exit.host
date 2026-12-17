@@ -1,10 +1,31 @@
 package host.exit.pilot
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NetworkPolicyTest {
+    @Test fun onlyFreshManualConnectionsMayWaitBeforeTakingOverRoutes() {
+        for (sdk in 23..37) {
+            assertEquals(sdk == 23 || sdk >= 29, NetworkPolicy.prepareBeforeRouting(true, sdk, false, false))
+            assertFalse(NetworkPolicy.prepareBeforeRouting(false, sdk, false, false))
+            assertFalse(NetworkPolicy.prepareBeforeRouting(true, sdk, true, false))
+            assertFalse(NetworkPolicy.prepareBeforeRouting(true, sdk, false, true))
+        }
+    }
+
+    @Test fun unconfirmedChecksAreCancellableAndDoNotRequestGuardedUpdateRecovery() {
+        val pending = ViewState("checking", running = true, preparing = true)
+        assertTrue(pending.seeking)
+        assertFalse(pending.resumeAfterUpdate)
+        assertFalse(pending.copy(phase = "offline").resumeAfterUpdate)
+        assertFalse(ViewState("unreachable").resumeAfterUpdate)
+        assertTrue(ViewState("online", running = true).resumeAfterUpdate)
+        assertTrue(ViewState("waiting", running = true).resumeAfterUpdate)
+        assertTrue(ViewState("offline", running = true).resumeAfterUpdate)
+    }
+
     private fun wifi(validated: Boolean, selected: Boolean, trial: Boolean = false) =
         NetworkPolicy.rank(true, false, validated, true, selected, trial, false)
 

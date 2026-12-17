@@ -9,22 +9,29 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"time"
 )
 
-const registryURL = "https://nova.gratis/store/api/exit/edge"
+const registryHost = "nova.gratis"
+const registryURL = "https://" + registryHost + "/store/api/exit/edge"
 
 var errUnavailable = errors.New("access registry unavailable")
 
 // No account IDs, addresses, application names or destinations cross this
 // interface. The signing key is specific to one node and has no billing rights.
 func Authority(node string, seed []byte) (LeaseFunc, error) {
+	return authority(node, seed, nil)
+}
+
+func authority(node string, seed []byte, dial func(context.Context, string, string) (net.Conn, error)) (LeaseFunc, error) {
 	if len(seed) != ed25519.SeedSize || len(node) == 0 || len(node) > 24 {
 		return nil, errUnavailable
 	}
 	private := ed25519.NewKeyFromSeed(seed)
 	client := &http.Client{Timeout: 4 * time.Second, Transport: &http.Transport{
+		DialTLSContext:      dial,
 		MaxIdleConnsPerHost: 3, MaxConnsPerHost: 6, IdleConnTimeout: 75 * time.Second,
 		TLSHandshakeTimeout: 3 * time.Second, ForceAttemptHTTP2: true, MaxResponseHeaderBytes: 8192,
 	}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}

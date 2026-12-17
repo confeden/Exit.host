@@ -58,6 +58,7 @@ type Dialer struct {
 	// An optional first-hop estimate. This only relaxes timing, never trust.
 	Constrained func(network int64) bool
 	book        *discovery
+	history     *routeHistory
 }
 
 func (d Dialer) control(network int64) func(string, string, syscall.RawConn) error {

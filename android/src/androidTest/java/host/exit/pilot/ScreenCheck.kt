@@ -39,6 +39,7 @@ class ScreenCheck : Instrumentation() {
     private var archiveCheck = false
     private var scheduleOnly = false
     private var portalOnly = false
+    private var routeHistoryOnly = false
 
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
@@ -46,6 +47,7 @@ class ScreenCheck : Instrumentation() {
         archiveCheck = arguments?.getString("releaseArchive") == "true"
         scheduleOnly = arguments?.getString("updateSchedule") == "true"
         portalOnly = arguments?.getString("portalMotion") == "true"
+        routeHistoryOnly = arguments?.getString("routeHistory") == "true"
         start()
     }
 
@@ -62,6 +64,12 @@ class ScreenCheck : Instrumentation() {
     override fun onStart() {
         val result = Bundle()
         try {
+            if (routeHistoryOnly) {
+                step = "route history"
+                checkRouteHistory(targetContext, result)
+                finish(Activity.RESULT_OK, result)
+                return
+            }
             if (scheduleOnly) {
                 checkUpdateSchedule()
                 result.putString("updateSchedule","ok")

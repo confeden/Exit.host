@@ -1,5 +1,40 @@
 # Community pilot verification
 
+## Community pilot on 17 December 2026
+
+The signed directory and its five mirrors agreed on five independent
+gateways with eight listening endpoints and 16 transport choices. All
+five services reported four mutually verified neighbors. In separate
+field tests a test client lost its direct path, reached the same exit
+through another gateway and returned to the direct path. The second test
+used an HTTP/3 entry to a WebSocket exit. Each verified eight HTTPS
+responses on one upstream socket across a lease renewal and both
+transitions. No queued packets were dropped. Losing the exit process
+itself would also lose its upstream state.
+
+On a Mi A1 running Android 9, the 0.5.4 debug build used its real Android
+network binding and native library with temporary enrollment on Wi-Fi.
+Activation took 4,801 ms cold and 451 ms after recreating the engine
+and restoring both address and route history. The same signed path won
+twice. This single pair of measurements excludes Android interface setup.
+The test did not change the default route or install a production update.
+The device also passed the screen, animation and update schedule tests.
+
+A loopback load test used a separate gateway process pinned to one CPU,
+a local registry fixture and an in-memory final hop. All 64 concurrent
+sessions renewed and released. The clients verified 2,176 short exchanges,
+256 DNS answers and 160 MiB of bulk traffic on 64 flows. The gateway's
+peak resident set was 106.16 MiB. Draining the 64 leases took 14.165 s.
+This exercise does not predict Internet throughput or total pool capacity.
+
+With 5,000 synthetic device identities and no prior successes, the five
+first-choice counts ranged from 982 to 1,027. Each first round visited
+all five gateways. A simulated ordinary single-radio start reached a
+four-second path on a full retry with 15 silent alternatives and still
+had time for activation within the 22-second manual start window.
+These are controlled tests. Actual distribution depends on reachability,
+client versions, connection history and ongoing sessions.
+
 ## Community pilot on 14 December 2026
 
 The separate Android release was installed and opened on a Mi A1 running
@@ -111,7 +146,7 @@ rendering cost in the test process, with no live tunnel or battery estimate.
 
 ## Shared admission and concurrent transfers
 
-The registry now admits forty simultaneous devices across the pool.
+The earlier registry admitted forty simultaneous devices across the pool.
 Five linked devices per account remain independent of admission. In an
 isolated database, two issuers submitted 49 competing requests. Forty
 were admitted and nine were refused. Renewal, repeated release, expiry

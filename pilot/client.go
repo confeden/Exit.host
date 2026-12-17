@@ -38,6 +38,7 @@ type Status struct {
 type timings struct {
 	stagger, attempt, commit, retry, idle time.Duration
 	constrained                           func(int64) bool
+	history                               *routeHistory
 }
 
 var defaults = timings{stagger: 300 * time.Millisecond, attempt: 5 * time.Second,
@@ -46,6 +47,7 @@ var defaults = timings{stagger: 300 * time.Millisecond, attempt: 5 * time.Second
 func (d Dialer) timings() timings {
 	t := defaults
 	t.constrained = d.Constrained
+	t.history = d.history
 	return t
 }
 
@@ -120,7 +122,7 @@ func start(tun io.ReadWriteCloser, open openLink, d Directory, report func(Statu
 		return nil, errors.New("missing client dependency")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	c := &Client{tun: tun, open: open, report: report, ctx: ctx, cancel: cancel, t: t, started: time.Now(),
+	c := &Client{tun: tun, open: limitHandshakes(open), report: report, ctx: ctx, cancel: cancel, t: t, started: time.Now(),
 		done: make(chan struct{}), changes: make(chan update), in: make(chan frame, 128),
 		spare: make(chan []byte, 16), results: make(chan outcome)}
 	go c.read(tun, nil)
@@ -265,6 +267,7 @@ func (c *Client) run(d Directory) {
 	}
 	cooling := make(cooldown)
 	var racing context.CancelFunc
+	var addRadio chan []Route
 	var early *preflight
 	var preflightAfter time.Time
 	var generation, failures, misses, flaps int
@@ -338,6 +341,7 @@ func (c *Client) run(d Directory) {
 		status.WakeReason = ""
 	}
 	stopRace := func() {
+		addRadio = nil
 		early.stop()
 		early = nil
 		if racing != nil {
@@ -452,7 +456,7 @@ func (c *Client) run(d Directory) {
 		if started.IsZero() {
 			started = time.Now()
 		}
-		choices := rankedRoutes(d, networks, previous, preferred, active)
+		choices := c.t.history.routes(d, networks, previous, preferred, active)
 		live := usable()
 		if !live {
 			// Emergency recovery avoids failed paths. A later elective
@@ -526,7 +530,12 @@ func (c *Client) run(d Directory) {
 			choices[0].Path.Equal(preferred[networks[0]]) && c.t.on(networks[0]).attempt == defaults.attempt
 		ctx, cancel := context.WithCancel(c.ctx)
 		racing = cancel
-		go func(gen int, target int64) {
+		if !everOnline && active == nil && previous == nil {
+			// A Wi-Fi dial can outlive Android's cellular grace period.
+			// A new radio may join this race once. Removal still cancels it.
+			addRadio = make(chan []Route, 1)
+		}
+		go func(gen int, target int64, extra <-chan []Route) {
 			// RFC 9000 migration only applies to a new local network on the
 			// same authenticated gateway. It cannot change the exit server.
 			if probe != nil {
@@ -573,7 +582,7 @@ func (c *Client) run(d Directory) {
 					return
 				}
 			}
-			winner, err := race(ctx, choices, c.open, c.t, &c.overhead, claim, preferUntil)
+			winner, err := raceNetworks(ctx, choices, c.open, c.t, &c.overhead, claim, preferUntil, extra)
 			stage := ""
 			if err != nil {
 				stage = "unavailable"
@@ -589,10 +598,16 @@ func (c *Client) run(d Directory) {
 					winner.close()
 				}
 			}
-		}(generation, networks[0])
+		}(generation, networks[0], addRadio)
 	}
 	backoff := func() {
 		limit := min(60*time.Second, c.t.retry<<min(failures, 6))
+		// A burst of immediate refusals can otherwise use up the entire
+		// initial window in one sleep. Keep normal backoff for admission
+		// errors, established sessions and longer outages.
+		if !everOnline && status.Failure == "transport" && time.Since(c.started) < 20*time.Second {
+			limit = min(limit, 4*time.Second)
+		}
 		failures++
 		retry = time.Now().Add(limit/2 + rand.N(limit/2))
 		emit("waiting")
@@ -609,6 +624,9 @@ func (c *Client) run(d Directory) {
 			previous = &r
 			offer = offers(active.conn)
 			cooling.failed(r, time.Now())
+			if usable() && !migrating && time.Since(connected) < 10*time.Second {
+				c.t.history.record(r, 0, false)
+			}
 		}
 		if time.Since(connected) < 10*time.Second {
 			flaps++
@@ -803,6 +821,20 @@ func (c *Client) run(d Directory) {
 					}
 				}
 				lost := active != nil && !usable()
+				if addRadio != nil && networks[1] != 0 && (last[0] == networks[0] || last[0] == networks[1]) &&
+					(last[1] == 0 || last[1] == networks[0] || last[1] == networks[1]) {
+					// Only additions and preference changes are safe. No old
+					// socket can win after its physical network disappears.
+					if last[1] == 0 {
+						other := networks[0]
+						if other == last[0] {
+							other = networks[1]
+						}
+						addRadio <- c.t.history.routes(d, [2]int64{other}, nil, preferred, nil)
+					}
+					u.ack <- nil
+					continue
+				}
 				// A zero-network callback between radios must not wake a
 				// quiet tunnel. Preserve the initial user-requested dial.
 				if (lost || (active == nil && (everOnline || dormant))) && c.DemandAge() >= c.t.idle &&
@@ -960,6 +992,7 @@ func (c *Client) run(d Directory) {
 			stopInterrupt = context.AfterFunc(c.ctx, winner.close)
 			response = winner.initialRTT(time.Since(committing))
 			rememberDirect(active.route)
+			c.t.history.record(active.route, winner.setup+time.Since(committing), true)
 			go c.read(active.conn, active)
 			activity = time.Now()
 			connected = activity
