@@ -11,6 +11,7 @@ import (
 	"errors"
 	"log"
 	jitter "math/rand/v2"
+	"net"
 	"net/http"
 	"strconv"
 	"sync"
@@ -110,15 +111,56 @@ func validDevice(s tls.ConnectionState) error {
 	return nil
 }
 
-// Require the client to prove possession during the TLS handshake before
-// attempting any account lookup. The private key never leaves the client.
+// Allow TLS 1.3 without a client certificate so active probers receive a
+// normal HTTPS cover response and upgraded clients authenticate in-band via
+// the TLS exporter. Legacy mTLS clients (0.5.1-0.5.4) remain supported.
 func (c *Community) Listen(addr string, cert tls.Certificate) (*Listener, error) {
 	if c.lease == nil || c.resolve == nil || c.dir == nil || len(cert.Certificate) == 0 {
 		return nil, ErrDenied
 	}
 	cfg := &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS13,
-		ClientAuth: tls.RequireAnyClientCert, SessionTicketsDisabled: true, VerifyConnection: validDevice}
+		ClientAuth: tls.RequestClientCert, SessionTicketsDisabled: true}
 	return listenHandler(addr, cfg, c)
+}
+
+func authenticateDevice(r *http.Request) (DeviceID, bool) {
+	if r.TLS == nil {
+		return DeviceID{}, false
+	}
+	if key, ok := pilot.VerifyDeviceAuth(r.Header.Get(pilot.DeviceAuthHeader), r.TLS, r.Host, r.URL.Path); ok {
+		return key, true
+	}
+	if validDevice(*r.TLS) == nil {
+		return sha256.Sum256(r.TLS.PeerCertificates[0].RawSubjectPublicKeyInfo), true
+	}
+	return DeviceID{}, false
+}
+
+const coverHTML = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Index</title></head><body><main><p>OK</p></main></body></html>"
+
+func serveCover(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		http.NotFound(w, r)
+		return
+	}
+	switch r.URL.Path {
+	case "/", "/index.html":
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "public, max-age=3600")
+		w.WriteHeader(http.StatusOK)
+		if r.Method == http.MethodGet {
+			_, _ = w.Write([]byte(coverHTML))
+		}
+	case "/robots.txt":
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.Header().Set("Cache-Control", "public, max-age=3600")
+		w.WriteHeader(http.StatusOK)
+		if r.Method == http.MethodGet {
+			_, _ = w.Write([]byte("User-agent: *\nDisallow: /\n"))
+		}
+	default:
+		http.NotFound(w, r)
+	}
 }
 
 func (c *Community) enter(key DeviceID) *tenant {
@@ -202,15 +244,24 @@ func (t *tenant) probe() error {
 }
 
 func (c *Community) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.TLS == nil || validDevice(*r.TLS) != nil || r.Host != r.TLS.ServerName ||
-		!pilot.ValidName(r.Host) {
-		http.Error(w, "unavailable", http.StatusForbidden)
+	if r.TLS == nil {
+		http.NotFound(w, r)
+		return
+	}
+	exactHost := r.Host == r.TLS.ServerName && pilot.ValidName(r.Host)
+	if !exactHost {
+		host, _, err := net.SplitHostPort(r.Host)
+		if err == nil && host == r.TLS.ServerName && pilot.ValidName(host) {
+			serveCover(w, r)
+			return
+		}
+		http.NotFound(w, r)
 		return
 	}
 	var entry *Continuity
 	switch r.URL.Path {
 	case meshPath, registryPath:
-		if c.mesh == nil {
+		if c.mesh == nil || validDevice(*r.TLS) != nil {
 			http.NotFound(w, r)
 			return
 		}
@@ -228,10 +279,14 @@ func (c *Community) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	case pilot.IPPath, pilot.StreamPath, pilot.DirectoryPath:
 	default:
-		http.Error(w, "unavailable", http.StatusForbidden)
+		serveCover(w, r)
 		return
 	}
-	key := sha256.Sum256(r.TLS.PeerCertificates[0].RawSubjectPublicKeyInfo)
+	key, ok := authenticateDevice(r)
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
 	t := c.enter(key)
 	if t == nil {
 		http.Error(w, "busy", http.StatusServiceUnavailable)
@@ -252,7 +307,7 @@ func (c *Community) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			c.mesh.advertise(w, key)
 		}
 	}
-	t.hub.ServeHTTP(w, r)
+	t.hub.ServeHTTP(w, r.WithContext(withDeviceAuth(r.Context())))
 }
 
 func (t *tenant) activate() error {

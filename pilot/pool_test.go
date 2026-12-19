@@ -107,3 +107,32 @@ func TestCompactPoolTrustAndBounds(t *testing.T) {
 		t.Fatal("signed revocation failed")
 	}
 }
+
+func TestPoolScalesToLargeDynamicCatalog(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	exp := now.Add(time.Hour)
+	root, key, _ := ed25519.GenerateKey(nil)
+	makeServers := func(n int) []pilot.PoolServer {
+		var servers []pilot.PoolServer
+		for i := range n {
+			id := "s" + strconv.Itoa(i)
+			c, err := pki.NewIdentity(id + ".in322.bond")
+			if err != nil {
+				t.Fatal(err)
+			}
+			servers = append(servers, pilot.PoolServer{ID: id, Certificate: c.Leaf.Raw, Ports: []uint16{443, 8443}})
+		}
+		return servers
+	}
+	raw, err := pilot.SignPool("community", 6, exp, makeServers(16), key, now)
+	if err != nil {
+		t.Fatalf("16-server (64-path) pool rejected: %v", err)
+	}
+	d, err := pilot.Verify(raw, root, "community", 6, now)
+	if err != nil || len(d.Paths) != 64 {
+		t.Fatalf("expected 64 paths, got %d (%v)", len(d.Paths), err)
+	}
+	if _, err := pilot.SignPool("community", 6, exp, makeServers(17), key, now); err == nil {
+		t.Fatal("17-server (68-path) pool exceeded ceiling without error")
+	}
+}

@@ -15,10 +15,12 @@ import (
 // One TXT RR, possibly split into several DNS character-strings, is one
 // independently verifiable snapshot. Never join separate RRs or trust their order.
 const (
-	PoolName   = "_exit-free.nova-vpn.fun"
-	poolPrefix = "exit1|"
-	maxPool    = 1024
-	maxPaths   = 16
+	PoolName                = "_exit-free.nova-vpn.fun"
+	CommunityPoolName       = "_s.in322.bond"
+	LegacyCommunityPoolName = "_exit-community.nova-vpn.fun"
+	poolPrefix              = "exit1|"
+	maxPool                 = 4096
+	maxPaths                = 64
 )
 
 var errPool = errors.New("invalid signed FREE pool")

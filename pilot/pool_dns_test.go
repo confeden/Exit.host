@@ -6,12 +6,14 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net/netip"
 	"os"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"exit.host/pilot/internal/doh"
@@ -427,6 +429,247 @@ func TestFailedHintTriesOtherFamilyAndHonorsNegativeTTL(t *testing.T) {
 	}
 	if calls != 2 {
 		t.Fatal("failed hint caused repeated DNS work")
+	}
+}
+
+// A transient failure on the previously working family followed by a silent
+// alternate must not send every remaining transport to the silent address.
+func TestNamedAddressRecoversAfterBothFamiliesFail(t *testing.T) {
+	for _, v6First := range []bool{false, true} {
+		t.Run(fmt.Sprint("v6First=", v6First), func(t *testing.T) {
+			now := time.Now()
+			d := Dialer{}.WithDiscovery()
+			d.book.now = func() time.Time { return now }
+			p := Path{Host: "edge.example.org", Port: 443, Pin: make([]byte, 32)}
+			v4, v6 := netip.MustParseAddr("9.9.9.9"), netip.MustParseAddr("2606:4700:4700::1111")
+			first, second := v4, v6
+			if v6First {
+				first, second = v6, v4
+			}
+			d.book.hints[p.hintKey()] = addressHint{first, now.Unix()}
+			calls := 0
+			d.book.lookup = func(_ context.Context, k lookupKey) (netip.Addr, time.Duration) {
+				calls++
+				if k.v6 {
+					return v6, time.Minute
+				}
+				return v4, time.Minute
+			}
+			for i, want := range []netip.Addr{first, second, first, second, first, first} {
+				now = now.Add(2 * time.Second)
+				got, report, err := d.destination(t.Context(), p, p.Host, 7)
+				if err != nil || got.Address.Addr() != want {
+					t.Fatalf("attempt %d: want %v, got %v (%v)", i+1, want, got.Address, err)
+				}
+				report(i >= 4)
+			}
+			if calls > 3 {
+				t.Fatalf("alternating families defeated the DNS cache: %d lookups", calls)
+			}
+		})
+	}
+}
+
+// A refreshed address can still be stale. Retries should neither query on
+// each port nor push the next lookup back indefinitely as failures continue.
+func TestRepeatedDialFailureBoundsPositiveCache(t *testing.T) {
+	now := time.Now()
+	d := Dialer{}.WithDiscovery()
+	d.book.now = func() time.Time { return now }
+	p := Path{Host: "edge.example.org", Port: 443, Pin: make([]byte, 32)}
+	old, current := netip.MustParseAddr("9.9.9.9"), netip.MustParseAddr("1.1.1.1")
+	lookups := 0
+	d.book.lookup = func(_ context.Context, k lookupKey) (netip.Addr, time.Duration) {
+		if k.v6 {
+			return netip.Addr{}, 0
+		}
+		lookups++
+		if lookups <= 2 {
+			return old, 5 * time.Minute
+		}
+		return current, 5 * time.Minute
+	}
+	for i := 0; i <= 7; i++ {
+		want := old
+		if i == 7 {
+			want = current
+		}
+		got, report, err := d.destination(t.Context(), p, p.Host, 7)
+		if err != nil || got.Address.Addr() != want {
+			t.Fatalf("at %ds: want %v, got %v (%v)", i*10, want, got.Address, err)
+		}
+		report(i == 7)
+		now = now.Add(10 * time.Second)
+	}
+	if lookups != 3 {
+		t.Fatalf("unexpected IPv4 lookup count: %d", lookups)
+	}
+}
+
+func TestCommunityPoolPrefersIn322AndFallsBackToLegacy(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expires := time.Now().Add(time.Hour)
+	pin := sha256.Sum256([]byte("n1.in322.bond"))
+	body := fmt.Sprintf("exit1|FREE|community|5|%d|c,n1.in322.bond,%s,3443", expires.Unix(), base64.RawURLEncoding.EncodeToString(pin[:]))
+	raw := []byte(body + "|" + base64.RawURLEncoding.EncodeToString(ed25519.Sign(priv, []byte(body))))
+	packTXT := func(q dnsmessage.Question, payload []byte) []byte {
+		var parts []string
+		for i := 0; i < len(payload); i += 200 {
+			end := min(i+200, len(payload))
+			parts = append(parts, string(payload[i:end]))
+		}
+		m := dnsmessage.Message{
+			Header:    dnsmessage.Header{Response: true},
+			Questions: []dnsmessage.Question{q},
+			Answers: []dnsmessage.Resource{{
+				Header: dnsmessage.ResourceHeader{Name: q.Name, Type: dnsmessage.TypeTXT, Class: dnsmessage.ClassINET, TTL: 60},
+				Body:   &dnsmessage.TXTResource{TXT: parts},
+			}},
+		}
+		b, err := m.Pack()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	var seen []string
+	resolve := func(_ context.Context, _ int, req []byte) ([]byte, error) {
+		var m dnsmessage.Message
+		if err := m.Unpack(req); err != nil {
+			return nil, err
+		}
+		q := m.Questions[0]
+		name := q.Name.String()
+		seen = append(seen, name)
+		if name == CommunityPoolName+"." {
+			return packTXT(q, raw), nil
+		}
+		return nil, errors.New("unexpected fallback")
+	}
+	got, err := dnsPool(t.Context(), resolve, pub, "community", 1, nil)
+	if err != nil || !bytes.Equal(got, raw) || len(seen) == 0 || seen[0] != CommunityPoolName+"." {
+		t.Fatalf("primary failed: err=%v seen=%v", err, seen)
+	}
+	seen = nil
+	resolveFallback := func(_ context.Context, _ int, req []byte) ([]byte, error) {
+		var m dnsmessage.Message
+		if err := m.Unpack(req); err != nil {
+			return nil, err
+		}
+		q := m.Questions[0]
+		name := q.Name.String()
+		seen = append(seen, name)
+		if name == LegacyCommunityPoolName+"." {
+			return packTXT(q, raw), nil
+		}
+		return nil, doh.ErrDNS
+	}
+	got, err = dnsPool(t.Context(), resolveFallback, pub, "community", 1, nil)
+	if err != nil || !bytes.Equal(got, raw) {
+		t.Fatalf("fallback failed: err=%v seen=%v", err, seen)
+	}
+	// Verify multi-chunk TXT DNS responses >1024 bytes (up to 4096 bytes / 20 chunks) validate.
+	var bigParts []string
+	var bigBuf bytes.Buffer
+	fmt.Fprintf(&bigBuf, "exit1|FREE|community|6|%d", expires.Unix())
+	for i := range 16 {
+		name := fmt.Sprintf("n%d.in322.bond", i)
+		p := sha256.Sum256([]byte(name))
+		fmt.Fprintf(&bigBuf, "|s%d,%s,%s,443,8443", i, name, base64.RawURLEncoding.EncodeToString(p[:]))
+	}
+	bigBody := bigBuf.String()
+	bigRaw := []byte(bigBody + "|" + base64.RawURLEncoding.EncodeToString(ed25519.Sign(priv, []byte(bigBody))))
+	if len(bigRaw) <= 1024 || len(bigRaw) > 4096 {
+		t.Fatalf("unexpected fixture size: %d", len(bigRaw))
+	}
+	for i := 0; i < len(bigRaw); i += 200 {
+		bigParts = append(bigParts, string(bigRaw[i:min(i+200, len(bigRaw))]))
+	}
+	q := dnsmessage.Question{Name: dnsmessage.MustNewName(CommunityPoolName + "."), Type: dnsmessage.TypeTXT, Class: dnsmessage.ClassINET}
+	msg := dnsmessage.Message{
+		Header:    dnsmessage.Header{Response: true},
+		Questions: []dnsmessage.Question{q},
+		Answers: []dnsmessage.Resource{{
+			Header: dnsmessage.ResourceHeader{Name: q.Name, Type: dnsmessage.TypeTXT, Class: dnsmessage.ClassINET, TTL: 60},
+			Body:   &dnsmessage.TXTResource{TXT: bigParts},
+		}},
+	}
+	wire, err := msg.Pack()
+	if err != nil {
+		t.Fatal(err)
+	}
+	picked, err := selectPool(wire, q, pub, "community", 5, nil, time.Now())
+	if err != nil || !bytes.Equal(picked, bigRaw) {
+		t.Fatalf("multi-chunk large TXT rejected (%d bytes, %d chunks): %v", len(bigRaw), len(bigParts), err)
+	}
+}
+
+func TestColdFamilyChoiceUsesTheBoundNetwork(t *testing.T) {
+	v4, v6 := netip.MustParseAddr("9.9.9.9"), netip.MustParseAddr("2606:4700:4700::1111")
+	for _, tc := range []struct {
+		name  string
+		want  netip.Addr
+		calls int32
+	}{
+		{"dual", v6, 1}, {"ipv4-radio", v4, 1}, {"saved", v4, 0},
+		{"no-aaaa", v4, 2}, {"silent-aaaa", v4, 2}, {"late-aaaa-only", v6, 2},
+		{"cancel", netip.Addr{}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				d := Dialer{HasIPv6: func(network int64) bool {
+					return network == 7 && tc.name != "ipv4-radio"
+				}}.WithDiscovery()
+				p := Path{Host: "edge.example.org", Port: 443, Pin: make([]byte, 32)}
+				if tc.name == "saved" {
+					d.book.hints[p.hintKey()] = addressHint{v4, time.Now().Unix()}
+				}
+				var calls, alive atomic.Int32
+				d.book.lookup = func(ctx context.Context, k lookupKey) (netip.Addr, time.Duration) {
+					calls.Add(1)
+					alive.Add(1)
+					defer alive.Add(-1)
+					if k.network != 7 || k.name != p.Host {
+						t.Error("lookup escaped its signed host or physical network")
+					}
+					if !k.v6 {
+						if tc.name == "late-aaaa-only" {
+							return netip.Addr{}, 0
+						}
+						return v4, time.Minute
+					}
+					switch tc.name {
+					case "no-aaaa":
+						return netip.Addr{}, 0
+					case "silent-aaaa", "cancel":
+						<-ctx.Done()
+						return netip.Addr{}, 0
+					case "late-aaaa-only":
+						time.Sleep(450 * time.Millisecond)
+					}
+					return v6, time.Minute
+				}
+				ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+				defer cancel()
+				if tc.name == "cancel" {
+					time.AfterFunc(50*time.Millisecond, cancel)
+				}
+				start := time.Now()
+				got, _, err := d.destination(ctx, p, p.Host, 7)
+				elapsed := time.Since(start)
+				synctest.Wait()
+				if (err == nil) != tc.want.IsValid() || got.Address.Addr() != tc.want ||
+					calls.Load() != tc.calls || alive.Load() != 0 {
+					t.Fatalf("got %v, %d questions, %d pending, %v", got.Address, calls.Load(), alive.Load(), err)
+				}
+				if tc.name == "silent-aaaa" && elapsed > 200*time.Millisecond {
+					t.Fatalf("IPv4 waited %s for a silent DNS response", elapsed)
+				}
+			})
+		})
 	}
 }
 

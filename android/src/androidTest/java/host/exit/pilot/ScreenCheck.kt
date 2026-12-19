@@ -193,27 +193,42 @@ class ScreenCheck : Instrumentation() {
         await("second home disconnect") { it.named("Подключить") != null || it.named("Повторить") != null }
     }
 
-    // Sample just the transparent animation layer. No network or VPN is started.
+    // Sample the ring in the window separately from the transparent star layer.
+    // All states are simulated. No network or VPN is started.
     private fun checkPortal(result: Bundle) {
         check(Build.VERSION.SDK_INT >= 24 && targetContext.packageName == "host.exit.pilot")
         lateinit var layer: SurfaceView
-        await("portal surface") { views ->
-            layer = views.filterIsInstance<SurfaceView>().singleOrNull() ?: return@await false
-            layer.holder.surface.isValid
+        lateinit var activity: Activity
+        val bounds = Rect()
+        fun surface(visible: Boolean) {
+            await("portal surface visible=$visible") { views ->
+                // The normal traversal deliberately excludes invisible children.
+                val portal = views.filterIsInstance<PortalView>().single()
+                layer = (0 until portal.childCount).map { portal.getChildAt(it) }.filterIsInstance<SurfaceView>().single()
+                activity = checkNotNull(resumed)
+                val location = IntArray(2)
+                portal.getLocationInWindow(location)
+                bounds.set(location[0], location[1], location[0]+portal.width, location[1]+portal.height)
+                !bounds.isEmpty && if (visible) layer.visibility == View.VISIBLE && layer.holder.surface.isValid
+                    else layer.visibility != View.VISIBLE
+            }
         }
-        fun frame(): IntArray {
+        fun frame(window: Boolean = false): IntArray {
             val bitmap = Bitmap.createBitmap(316,316,Bitmap.Config.ARGB_8888)
             val done = CountDownLatch(1)
             var status = -1
-            PixelCopy.request(layer,bitmap,{ code -> status = code; done.countDown() },Handler(Looper.getMainLooper()))
+            val listener = PixelCopy.OnPixelCopyFinishedListener { code -> status = code; done.countDown() }
+            val handler = Handler(Looper.getMainLooper())
+            if (window && Build.VERSION.SDK_INT >= 26) PixelCopy.request(activity.window,bounds,bitmap,listener,handler)
+            else PixelCopy.request(layer,bitmap,listener,handler)
             check(done.await(2,TimeUnit.SECONDS) && status == PixelCopy.SUCCESS)
             return IntArray(316*316).also {
                 bitmap.getPixels(it,0,316,0,0,316,316)
                 bitmap.recycle()
             }
         }
-        fun compare(open: Boolean) {
-            step = "portal pixels open=$open"
+        fun checkStars(phase: String) {
+            step = "star pixels $phase"
             val a = frame()
             SystemClock.sleep(650)
             val b = frame()
@@ -227,23 +242,60 @@ class ScreenCheck : Instrumentation() {
                 if (rr < 90*90) inside++
                 if (rr > 105*105) outside++
             }
-            check(outside > 60 && if (open) inside > 160 else inside == 0)
-            result.putString(if (open) "open" else "closed","inside=$inside outside=$outside")
+            check(outside > 60 && inside > 160)
+            result.putString("stars-$phase","inside=$inside outside=$outside")
         }
+        fun checkRing(phase: String, moving: Boolean) {
+            if (Build.VERSION.SDK_INT < 26) return
+            step = "ring pixels $phase"
+            val a = frame(window = true)
+            SystemClock.sleep(430)
+            val b = frame(window = true)
+            var changed = 0
+            for (i in a.indices) {
+                val x = i%316-158
+                val y = i/316-158
+                val rr = x*x+y*y
+                if (rr in 44*44..105*105 && a[i] != b[i]) changed++
+                // The static orbit strokes are brighter than the empty middle.
+                if (phase != "online" && phase != "handover") {
+                    if (rr < 40*40) check((a[i] and 255) < 120 && (b[i] and 255) < 120)
+                    if (rr in 106*106..139*139) check((a[i] and 255) < 180 && (b[i] and 255) < 180)
+                }
+            }
+            result.putInt("ring-$phase",changed)
+            check(if (moving) changed > 1200 else changed == 0)
+        }
+        fun spin(phase: String) {
+            Session.post(ViewState(phase,running=true))
+            await("no star layer during $phase") { Session.state.phase == phase && layer.visibility != View.VISIBLE }
+            SystemClock.sleep(1150)
+            checkRing(phase,true)
+        }
+        surface(false)
         SystemClock.sleep(500)
-        compare(false)
-        Session.post(ViewState("connecting",running=true))
-        SystemClock.sleep(1150)
+        checkRing("stopped",false)
+        spin("checking")
+        spin("connecting")
+        spin("waiting")
         Session.post(ViewState("online",running=true))
-        SystemClock.sleep(600)
-        compare(true)
-        SystemClock.sleep(5200)
-        compare(true)
+        surface(true)
+        checkRing("online",false)
+        checkStars("online")
+        Session.post(ViewState("handover",running=true))
+        SystemClock.sleep(3200)
+        checkRing("handover",false)
+        checkStars("handover")
         Session.post(ViewState("idle",running=true))
         await("parked portal") { layer.visibility != View.VISIBLE }
+        spin("waiting")
+        Session.post(ViewState("unreachable"))
+        await("connection failed") { it.named("Повторить") != null }
+        SystemClock.sleep(750)
+        checkRing("unreachable",false)
         Session.post(ViewState())
-        await("disconnected portal") { it.named("Подключить") != null }
-        result.putString("check","star flight, orbits and idle passed")
+        await("disconnected portal") { it.named("Подключить") != null || it.named("Повторить") != null }
+        result.putString("check","continuous spin, stationary rim, star flight, recovery and idle passed")
     }
 
     // Real Android preferences, a synthetic clock and no network or job overrides.

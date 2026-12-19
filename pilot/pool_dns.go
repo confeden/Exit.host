@@ -29,7 +29,7 @@ func selectPool(answer []byte, question dnsmessage.Question, root ed25519.Public
 			continue
 		}
 		txt, ok := rr.Body.(*dnsmessage.TXTResource)
-		if !ok || len(txt.TXT) > 8 {
+		if !ok || len(txt.TXT) > 20 {
 			continue
 		}
 		raw := []byte(strings.Join(txt.TXT, ""))
@@ -55,16 +55,7 @@ func selectPool(answer []byte, question dnsmessage.Question, root ed25519.Public
 	return best, nil
 }
 
-func dnsPool(ctx context.Context, resolve doh.Resolve, root ed25519.PublicKey, region string, floor int64, current []byte) ([]byte, error) {
-	if len(root) != ed25519.PublicKeySize || !label.MatchString(region) || floor < 0 {
-		return nil, errNoPool
-	}
-	// A losing provider may finish after the JNI caller releases its inputs.
-	root, current = bytes.Clone(root), bytes.Clone(current)
-	name := PoolName
-	if region == "community" {
-		name = "_exit-community.nova-vpn.fun"
-	}
+func dnsPoolOne(ctx context.Context, resolve doh.Resolve, name string, root ed25519.PublicKey, region string, floor int64, current []byte) ([]byte, error) {
 	q := dnsmessage.Question{Name: dnsmessage.MustNewName(name + "."), Type: dnsmessage.TypeTXT, Class: dnsmessage.ClassINET}
 	msg := dnsmessage.Message{Header: dnsmessage.Header{RecursionDesired: true}, Questions: []dnsmessage.Question{q}}
 	wire, err := msg.Pack()
@@ -80,6 +71,24 @@ func dnsPool(ctx context.Context, resolve doh.Resolve, root ed25519.PublicKey, r
 		}
 		return selectPool(answer, q, root, region, floor, current, time.Now())
 	}, 0, wire)
+}
+
+func dnsPool(ctx context.Context, resolve doh.Resolve, root ed25519.PublicKey, region string, floor int64, current []byte) ([]byte, error) {
+	if len(root) != ed25519.PublicKeySize || !label.MatchString(region) || floor < 0 {
+		return nil, errNoPool
+	}
+	// A losing provider may finish after the JNI caller releases its inputs.
+	root, current = bytes.Clone(root), bytes.Clone(current)
+	if region == "community" {
+		if raw, err := dnsPoolOne(ctx, resolve, CommunityPoolName, root, region, floor, current); err == nil {
+			return raw, nil
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return dnsPoolOne(ctx, resolve, LegacyCommunityPoolName, root, region, floor, current)
+	}
+	return dnsPoolOne(ctx, resolve, PoolName, root, region, floor, current)
 }
 
 // Bootstrap accepts only a higher signed revision under a separately installed

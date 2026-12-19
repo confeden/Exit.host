@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/netip"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -260,6 +261,61 @@ func TestRouteHistorySingleRadioFirstWindow(t *testing.T) {
 		}
 		got.close()
 	})
+}
+
+// Five gateways, sixteen transports, one dual-stack gateway. A lost
+// handshake on the only reachable family must leave time for activation.
+func TestDualStackRecoveryInManualDeadline(t *testing.T) {
+	for seed := range 12 {
+		synctest.Test(t, func(t *testing.T) {
+			pool, d := historyPool(), testHistory(seed).WithDiscovery()
+			d.HasIPv6 = func(n int64) bool { return n == 31 }
+			only := pool.Paths[6]
+			ip := netip.MustParseAddr("2606:4700:4700::1111")
+			if seed%2 == 0 {
+				d.book.hints[only.hintKey()] = addressHint{ip, time.Now().Unix()}
+			}
+			d.book.lookup = func(_ context.Context, k lookupKey) (netip.Addr, time.Duration) {
+				if !k.v6 {
+					return netip.MustParseAddr("9.9.9.9"), 5 * time.Minute
+				}
+				if k.name == only.Host {
+					return ip, 5 * time.Minute
+				}
+				return netip.Addr{}, 0
+			}
+			var pending, v6 atomic.Int32
+			open := func(ctx context.Context, p Path, n int64) (Link, error) {
+				if pending.Add(1) > 2 {
+					t.Error("exceeded two connection attempts")
+				}
+				defer pending.Add(-1)
+				dest, record, err := d.destination(ctx, p, p.Host, n)
+				if err != nil {
+					return nil, err
+				}
+				if dest.Address.Addr() == ip && v6.Add(1) > 1 {
+					record(true)
+					return &scriptedLink{in: make(chan []byte, 4), closed: make(chan struct{})}, nil
+				}
+				<-ctx.Done()
+				record(false)
+				return nil, ctx.Err()
+			}
+			routes := d.history.routes(pool, [2]int64{31}, nil, nil, nil)
+			ctx, stop := context.WithTimeout(t.Context(), 22*time.Second-defaults.commit)
+			defer stop()
+			got, err := raceNetworks(ctx, routes, open, d.timings(), new(atomic.Int64), nil, time.Time{}, make(chan []Route))
+			if err != nil || got.route.Path.Host != only.Host {
+				t.Fatalf("seed %d missed the manual deadline: %v, %d IPv6 attempts", seed, err, v6.Load())
+			}
+			got.close()
+			synctest.Wait()
+			if pending.Load() != 0 {
+				t.Fatal("a losing connection was left running")
+			}
+		})
+	}
 }
 
 func TestRouteHistoryHonorsRecentOrSlowPath(t *testing.T) {

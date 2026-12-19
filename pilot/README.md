@@ -32,7 +32,8 @@ gateway owns the TCP and UDP flows independently of those outer sockets.
 | A path connects and then stalls | Lower its priority for 90 seconds on that network. Keep it as a last resort. Attempts use jittered backoff and eventually park without demand. |
 | A DNS query goes missing | Track up to eight outstanding standard UDP queries. Retry each missing question via the other virtual resolver after 1.5 s. Recent unanswered questions can follow one replacement route within four seconds. Preserve the socket, question, ID and expected source. An isolated failed name with other successful answers does not displace the path. |
 | An address changes | Resolve the signed host over network-bound DoH. A failed address can trigger the other family and a fresh lookup. A legacy profile tries its signed literal before resolving the exact certificate name within that family. |
-| A signed profile expires or is revoked | Stop forwarding and leave the guard interface installed. An expired profile cannot authorize a connection. A newer signed TXT can bootstrap the enrolled app. An empty profile has no gateway origins. |
+| A signed profile expires or is revoked | Stop forwarding and leave the guard interface installed. An expired profile cannot authorize a connection. A newer signed TXT can bootstrap the enrolled app. An empty profile has no gateway origins. Dynamic signed catalogs support up to 64 paths (4,096 bytes) so gateways can be added or removed without releasing a new APK. |
+| Active prober or DPI inspects a community gateway | Community discovery queries `_s.in322.bond` first and falls back to `_exit-community.nova-vpn.fun`. Named pool paths use Chrome uTLS over TCP (ALPN `http/1.1`) and prove device possession in-band via a TLS 1.3 exporter signature (`EXPORTER-exit-device-v1`) with no client certificate on the wire. Legacy mTLS clients (`0.5.1`–`0.5.4`) remain accepted on the same listener. Unauthenticated requests receive neutral static HTML on `/` and `/index.html`, `robots.txt`, and `404` on private paths. |
 
 At most two connection attempts race. A normal FREE cold start with more
 than two choices starts its second attempt after 180 ms. Unknown paths
@@ -356,6 +357,16 @@ no-backup storage, keyed by leaf digest. A recent hint can avoid a cold
 lookup for two minutes. During DNS failure a hint younger than seven days
 can be retried under the currently valid signature and the same TLS checks.
 Changing the signed identity makes the old hint inapplicable.
+
+Without an authenticated address hint, an Android network with global
+IPv6 and a default IPv6 route gives the AAAA lookup a 120 ms head start.
+An empty result starts A immediately. If AAAA is slow, the first usable
+answer wins and the other lookup is canceled. Only DNS questions overlap
+within that attempt. The two-connection limit and TLS checks still apply.
+After a dial failure the next attempt prefers the other address family.
+If both have failed recently, the older failure is retried first. A failed
+positive address is refreshed once and, if it keeps failing, its new cache
+entry lasts at most another minute. Negative responses retain their short TTL.
 
 When TXT fails, or confirms a snapshot within six hours of expiry, the
 client can read `/directory` on a pinned gateway over HTTP/3 or HTTPS.

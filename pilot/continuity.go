@@ -343,18 +343,51 @@ func (d Dialer) continueSession(ctx context.Context, p Path, network int64, owne
 	// unfinished inner TLS handshake immediately if the race is canceled.
 	abort := context.AfterFunc(ctx, func() { _ = pipe.Close() })
 	var used atomic.Bool
-	client := &http.Client{Transport: &http.Transport{
-		TLSClientConfig: owner, DisableCompression: true, DisableKeepAlives: true,
-		MaxResponseHeaderBytes: 8192,
-		DialContext: func(context.Context, string, string) (net.Conn, error) {
-			if used.Swap(true) {
-				return nil, errors.New("continuity stream already used")
-			}
-			return pipe, nil
-		},
-	}, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("redirect refused") }}
+	var headers http.Header
+	var client *http.Client
+	if d.useInBandAuth(p) {
+		ownerNoCert := owner.Clone()
+		ownerNoCert.Certificates = nil
+		ownerNoCert.NextProtos = []string{"http/1.1"}
+		tlsConn := tls.Client(pipe, ownerNoCert)
+		if err := tlsConn.HandshakeContext(ctx); err != nil {
+			_ = abort()
+			_ = pipe.Close()
+			return nil, errors.New("continuity owner unavailable")
+		}
+		st := tlsConn.ConnectionState()
+		auth, err := SignDeviceAuth(d.Identity, st.ExportKeyingMaterial, ownerNoCert.ServerName, StreamPath)
+		if err != nil {
+			_ = abort()
+			_ = tlsConn.Close()
+			return nil, errors.New("continuity owner unavailable")
+		}
+		headers = make(http.Header)
+		headers.Set(DeviceAuthHeader, auth)
+		client = &http.Client{Transport: &http.Transport{
+			DisableCompression: true, DisableKeepAlives: true,
+			MaxResponseHeaderBytes: 8192,
+			DialTLSContext: func(context.Context, string, string) (net.Conn, error) {
+				if used.Swap(true) {
+					return nil, errors.New("continuity stream already used")
+				}
+				return tlsConn, nil
+			},
+		}, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("redirect refused") }}
+	} else {
+		client = &http.Client{Transport: &http.Transport{
+			TLSClientConfig: owner, DisableCompression: true, DisableKeepAlives: true,
+			MaxResponseHeaderBytes: 8192,
+			DialContext: func(context.Context, string, string) (net.Conn, error) {
+				if used.Swap(true) {
+					return nil, errors.New("continuity stream already used")
+				}
+				return pipe, nil
+			},
+		}, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("redirect refused") }}
+	}
 	inner, _, err := websocket.Dial(ctx, "wss://"+owner.ServerName+StreamPath, &websocket.DialOptions{
-		HTTPClient: client, Subprotocols: []string{StreamProtocol},
+		HTTPClient: client, HTTPHeader: headers, Subprotocols: []string{StreamProtocol},
 	})
 	if !abort() || err != nil || inner.Subprotocol() != StreamProtocol {
 		_ = pipe.Close()

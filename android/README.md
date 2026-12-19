@@ -9,9 +9,11 @@ service](../access/). The separate debug package `host.exit.pilot` also
 supports a private USB enrollment. See the [gateway policy](../pilot/FREE.md).
 
 Home shows the Exit.host mark, account badge, connection state, one primary action and
-**Настройки** at the bottom. Opening rotates the vector mark into a portal.
-Two rings of stars orbit the mark. When open, the portal shows a flight
-through a star field. The moving layer targets 30 fps throughout the flight.
+**Настройки** at the bottom. The closed mark spins once every two seconds
+while checking access, connecting or recovering. It stays empty until
+activation. The rim then stops in place and opens into a moving star field
+with two outer orbits. A failed check returns the empty mark to rest.
+The moving layer targets 30 fps throughout the flight.
 On Android 7+ it uses a separate 360 × 360 transparent surface. Android 6
 and devices without a working surface use a regular View. Hidden, parked
 and power-saving states have no continuous animation. The app also respects

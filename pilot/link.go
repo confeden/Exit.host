@@ -57,8 +57,14 @@ type Dialer struct {
 	Bind     BindSocket
 	// An optional first-hop estimate. This only relaxes timing, never trust.
 	Constrained func(network int64) bool
-	book        *discovery
-	history     *routeHistory
+	// A physical IPv6 default route can change the first DNS question.
+	// Only a handshake with a signed identity can confirm reachability.
+	HasIPv6 func(network int64) bool
+	// Opt-in uTLS + in-band TLS 1.3 exporter auth for tests on literal lab paths.
+	// Named community pool paths always enable it automatically.
+	InBandAuth bool
+	book       *discovery
+	history    *routeHistory
 }
 
 func (d Dialer) control(network int64) func(string, string, syscall.RawConn) error {
@@ -75,6 +81,14 @@ func (d Dialer) control(network int64) func(string, string, syscall.RawConn) err
 }
 
 func (d Dialer) httpClient(p Path, network int64, config *tls.Config) *http.Client {
+	if d.useInBandAuth(p) {
+		return &http.Client{
+			Transport: &inBandRoundTripper{
+				dialer: d, path: p, network: network, conf: config, identity: d.Identity,
+			},
+			CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("redirect refused") },
+		}
+	}
 	dialer := net.Dialer{Control: d.control(network), KeepAlive: -1}
 	return &http.Client{
 		Transport: &http.Transport{
@@ -116,6 +130,11 @@ func (d Dialer) Open(ctx context.Context, p Path, network int64) (linkResult Lin
 		return &stream{conn: ws, offer: readOffers(res.Header)}, nil
 	case Masque:
 		conf.NextProtos = []string{http3.NextProtoH3}
+		inBand := d.useInBandAuth(p)
+		if inBand {
+			conf = conf.Clone()
+			conf.Certificates = nil
+		}
 		paths := &migration{dialer: d, ipv6: p.Address.Addr().Is6()}
 		physical, err := paths.transport(ctx, network)
 		if err != nil {
@@ -133,14 +152,6 @@ func (d Dialer) Open(ctx context.Context, p Path, network int64) (linkResult Lin
 		if d.Constrained != nil && d.Constrained(network) {
 			qc.HandshakeIdleTimeout = 8 * time.Second
 		}
-		tr := connectip.Transport{
-			TLSClientConfig: conf, QUICConfig: qc,
-			DialAddr: func(ctx context.Context, _ string, tc *tls.Config, qc *quic.Config) (*quic.Conn, error) {
-				q, err := physical.Dial(ctx, net.UDPAddrFromAddrPort(p.Address), tc, qc)
-				paths.conn = q
-				return q, err
-			},
-		}
 		template, err := Template(conf.ServerName)
 		if err != nil {
 			abort()
@@ -150,6 +161,26 @@ func (d Dialer) Open(ctx context.Context, p Path, network int64) (linkResult Lin
 		if err != nil {
 			abort()
 			return nil, err
+		}
+		tr := connectip.Transport{
+			TLSClientConfig: conf, QUICConfig: qc,
+			DialAddr: func(ctx context.Context, _ string, tc *tls.Config, qc *quic.Config) (*quic.Conn, error) {
+				q, err := physical.Dial(ctx, net.UDPAddrFromAddrPort(p.Address), tc, qc)
+				if err != nil {
+					return nil, err
+				}
+				if inBand {
+					st := q.ConnectionState().TLS
+					auth, err := SignDeviceAuth(d.Identity, st.ExportKeyingMaterial, conf.ServerName, IPPath)
+					if err != nil {
+						_ = q.CloseWithError(0, "")
+						return nil, err
+					}
+					req.Header().Set(DeviceAuthHeader, auth)
+				}
+				paths.conn = q
+				return q, err
+			},
 		}
 		conn, res, err := tr.Dial(req)
 		if err != nil {

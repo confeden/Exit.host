@@ -36,11 +36,14 @@ type Listener struct {
 // Listen serves both protocols on the same numeric port. Separate listeners
 // may share a hub to provide additional addresses or ports.
 func Listen(addr string, conf *tls.Config, h *Hub) (*Listener, error) {
+	if conf == nil || conf.ClientAuth != tls.RequireAnyClientCert || conf.VerifyConnection == nil {
+		return nil, errors.New("device authentication required")
+	}
 	return listenHandler(addr, conf, h)
 }
 
 func listenHandler(addr string, conf *tls.Config, h http.Handler) (*Listener, error) {
-	if conf == nil || conf.ClientAuth != tls.RequireAnyClientCert || conf.VerifyConnection == nil {
+	if conf == nil || (conf.ClientAuth != tls.RequireAnyClientCert && conf.ClientAuth != tls.RequestClientCert) {
 		return nil, errors.New("device authentication required")
 	}
 	tcp, err := listenTCP(addr)

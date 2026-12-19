@@ -311,7 +311,7 @@ class MainActivity : Activity() {
         val caption = when {
             state.preparing -> "Отменить"
             running -> "Отключить"
-            phase == "unreachable" || (loaded && !ready && !needsAccess) -> "Повторить"
+            phase == "unreachable" || phase == "wifi-reconnect" || (loaded && !ready && !needsAccess) -> "Повторить"
             else -> "Подключить"
         }
         if (lastRunning != running || action.contentDescription != caption) {

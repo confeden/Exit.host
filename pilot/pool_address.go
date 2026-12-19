@@ -47,7 +47,7 @@ func (d Dialer) AddressHints() ([]byte, error) {
 
 func (d Dialer) RestoreHints(raw []byte, dir Directory) error {
 	var hints map[string]addressHint
-	if d.book == nil || len(raw) > 4096 || decode(raw, &hints) != nil || len(hints) > maxPaths {
+	if d.book == nil || len(raw) > 16384 || decode(raw, &hints) != nil || len(hints) > maxPaths {
 		return errors.New("invalid endpoint cache")
 	}
 	b := d.book
@@ -149,6 +149,44 @@ func (b *discovery) resolveOne(ctx context.Context, k lookupKey, hint addressHin
 	return netip.Addr{}
 }
 
+// A radio with a native IPv6 route can use a dual-stack gateway on its
+// first attempt. Only the encrypted DNS questions can overlap here. The
+// caller still owns one socket attempt, with its original deadline and pin.
+func (b *discovery) firstAddress(ctx context.Context, k lookupKey) netip.Addr {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	answers := make(chan netip.Addr, 2)
+	ask := func(key lookupKey) { answers <- b.resolveOne(ctx, key, addressHint{}) }
+	go ask(k)
+	delay := time.NewTimer(120 * time.Millisecond)
+	defer delay.Stop()
+	k.v6 = false
+	select {
+	case <-ctx.Done():
+		return netip.Addr{}
+	case ip := <-answers:
+		if ip.IsValid() {
+			return ip
+		}
+		return b.resolveOne(ctx, k, addressHint{})
+	case <-delay.C:
+	}
+	// A silent AAAA response must not consume the IPv4 attempt. Conversely,
+	// a negative A response is not a reason to drop a late IPv6 answer.
+	go ask(k)
+	for range 2 {
+		select {
+		case <-ctx.Done():
+			return netip.Addr{}
+		case ip := <-answers:
+			if ip.IsValid() {
+				return ip
+			}
+		}
+	}
+	return netip.Addr{}
+}
+
 func (d Dialer) destination(ctx context.Context, p Path, name string, network int64) (Path, func(bool), error) {
 	b := d.book
 	if p.Host == "" {
@@ -166,27 +204,44 @@ func (d Dialer) destination(ctx context.Context, p Path, name string, network in
 		return Path{}, nil, errors.New("named path needs a physical DNS binding")
 	}
 	key := p.hintKey()
+	// The platform may need IPC. Do not hold the discovery lock across it.
+	preferV6 := d.HasIPv6 != nil && d.HasIPv6(network)
 	b.mu.Lock()
 	now := b.now()
 	hint := b.hints[key]
 	if !hint.usable(now) {
 		hint = addressHint{}
 	}
-	k := lookupKey{network, name, hint.IP.Is6()}
+	coldV6 := preferV6 && !hint.IP.IsValid()
+	k := lookupKey{network, name, coldV6 || hint.IP.Is6()}
 	e := b.named[k]
 	failed := e != nil && e.failed.After(now)
+	other := lookupKey{network, name, !k.v6}
+	alt := b.named[other]
+	first := coldV6 && !failed && (alt == nil || !alt.failed.After(now))
 	if failed {
-		k.v6 = !k.v6
+		// If both families failed, retry the less recently failed one.
+		// One lost handshake must not strand every transport on the
+		// other family for the entire failure window.
+		if alt == nil || alt.failed.Before(e.failed) {
+			k = other
+		}
 	}
 	b.mu.Unlock()
-	ip := b.resolveOne(ctx, k, hint)
+	var ip netip.Addr
+	if first {
+		ip = b.firstAddress(ctx, k)
+		k.v6 = ip.Is6()
+	} else {
+		ip = b.resolveOne(ctx, k, hint)
+	}
 	if !ip.IsValid() && !failed && hint.IP.IsValid() {
 		// During a DNS outage an authenticated previous destination is more
 		// useful than waiting for another DNS timeout on the other family.
 		ip = hint.IP
 		k.v6 = ip.Is6()
 	}
-	if !ip.IsValid() {
+	if !ip.IsValid() && !first {
 		k.v6 = !k.v6
 		ip = b.resolveOne(ctx, k, hint)
 	}
@@ -206,14 +261,21 @@ func (d Dialer) destination(ctx context.Context, p Path, name string, network in
 			if e != nil && (e.ip == ip || !e.ip.IsValid()) {
 				e.failed = time.Time{}
 			}
-		} else if ctx.Err() != context.Canceled && e != nil && !e.failed.After(b.now()) &&
+		} else if ctx.Err() != context.Canceled && e != nil &&
 			(e.ip == ip || (!e.ip.IsValid() && hint.IP == ip)) {
-			e.failed = b.now().Add(time.Minute)
-			// A stale address should not strand every port until the TTL.
-			// Preserve the short negative TTL during an actual DNS outage.
+			now := b.now()
+			next := now.Add(time.Minute)
+			// Refresh on the first failure. A still-failing positive answer
+			// gets at most one more minute, even across repeated retries.
+			// Keep the short negative TTL during an actual DNS outage.
 			if e.ip == ip {
-				e.until = time.Time{}
+				if !e.failed.After(now) {
+					e.until = time.Time{}
+				} else if e.until.After(next) {
+					e.until = next
+				}
 			}
+			e.failed = next
 		}
 	}, nil
 }

@@ -56,8 +56,10 @@ internal class PortalView(context: Context) : FrameLayout(context) {
     private var from = 0f
     private var openness = 0f
     private var target = 0f
-    private var flowing = false
-    private var orbiting = true
+    private var spinning = false
+    private var tilt = 26f
+    private var fromTilt = tilt
+    private var orbiting = false
     private var resumed = false
     private var move = false
     private var economical = false
@@ -108,7 +110,7 @@ internal class PortalView(context: Context) : FrameLayout(context) {
         canvas.translate(w*.5f,h*.5f)
         canvas.scale(scale,scale)
         val seconds = seconds(AnimationUtils.currentAnimationTimeMillis())
-        if (flowing) flight(canvas,seconds,1f)
+        flight(canvas,seconds,1f)
         satellites(canvas,seconds,openness)
         canvas.restore()
         if (resumed && windowVisibility == VISIBLE && isShown) requestTick()
@@ -209,18 +211,18 @@ internal class PortalView(context: Context) : FrameLayout(context) {
     }
 
     fun state(phase: String) {
-        val wasFlowing = flowing
-        connected = phase == "online" || phase == "idle" || phase == "handover"
-        flowing = phase == "online" || phase == "handover" || phase == "connecting" ||
-            phase == "checking" || phase == "waiting"
-        orbiting = flowing || phase == "stopped"
-        val end = if (connected || flowing) 1f else 0f
-        if (wasFlowing && flowing) return
-        if (target != end) {
-            from = openness
-            target = end
-            startAt = SystemClock.uptimeMillis()
-        }
+        val seeking = phase == "checking" || phase == "connecting" || phase == "waiting"
+        val open = phase == "online" || phase == "handover" || phase == "idle"
+        val orbits = open && phase != "idle"
+        // Progress reports and retries must not restart the spin.
+        if (spinning == seeking && connected == open && orbiting == orbits) return
+        spinning = seeking
+        connected = open
+        orbiting = orbits
+        from = openness
+        fromTilt = tilt
+        target = if (open) 1f else 0f
+        startAt = SystemClock.uptimeMillis()
         stopClock()
         scene.invalidate()
     }
@@ -286,8 +288,11 @@ internal class PortalView(context: Context) : FrameLayout(context) {
     private fun drawPortal(canvas: Canvas) {
         val now = AnimationUtils.currentAnimationTimeMillis()
         val animate = move && resumed && isShown && windowVisibility == VISIBLE
-        val duration = if (target == 1f) 900f else 520f
-        val t = if (!animate || from == target) 1f else ((now-startAt)/duration).coerceIn(0f,1f)
+        val spin = spinning && animate && !economical
+        val returning = !connected && !spin && fromTilt != 26f
+        val elapsed = (now-startAt).coerceAtLeast(0L)
+        val duration = if (connected) 900f else 520f
+        val t = if (!animate || (from == target && !returning)) 1f else (elapsed/duration).coerceAtMost(1f)
         val eased = t*t*(3f-2f*t)
         openness = from + (target-from)*eased
         val opening = openness
@@ -300,7 +305,14 @@ internal class PortalView(context: Context) : FrameLayout(context) {
         }
         val pulse = if (t < 1f && target == 1f) sin(t * PI).toFloat() else 0f
         val seconds = seconds(now)
-        val progress = if (t < 1f) (if (target==1f) 360f else -180f)*eased else 0f
+        // Spin the closed ellipse until authenticated activation, then widen
+        // it in place. On failure take the short way back to the brand angle.
+        tilt = when {
+            spin -> (fromTilt + (elapsed % 2000L)*.18f) % 360f
+            connected -> fromTilt
+            t == 1f -> 26f
+            else -> fromTilt + ((26f-fromTilt+540f)%360f-180f)*eased
+        }
         val scale = min(width,height)/316f
         canvas.save()
         canvas.translate(width*.5f,height*.5f)
@@ -311,8 +323,6 @@ internal class PortalView(context: Context) : FrameLayout(context) {
         canvas.drawCircle(0f,0f,145f,pen)
         val rx = 55f + opening*44f + pulse*4f
         val ry = 80f + opening*19f + pulse*4f
-        val tilt = 26f*(1f-opening) + progress
-        val rotation = if (flowing) seconds * (if (connected) 5f else 28f) else 0f
         orbit(canvas, 108f + 15f*opening, -36f, 1f)
         orbit(canvas, 123f + 18f*opening, 38f, .48f)
         canvas.save()
@@ -336,7 +346,7 @@ internal class PortalView(context: Context) : FrameLayout(context) {
             pen.alpha = (175*opening).toInt()
             canvas.drawCircle(0f,0f,1f,pen)
             canvas.restore()
-            if (!steady) flight(canvas,seconds,opening)
+            if (connected && !steady) flight(canvas,seconds,opening)
             canvas.restore()
         }
         val thickness = 16f - 6f*opening
@@ -361,16 +371,16 @@ internal class PortalView(context: Context) : FrameLayout(context) {
         canvas.drawArc(ellipse,142f,174f,false,pen)
         ellipse.inset(thickness*.24f,thickness*.24f)
         stroke(2.4f,0xe6ffffff.toInt())
-        canvas.drawArc(ellipse,201f+rotation,52f,false,pen)
+        canvas.drawArc(ellipse,201f,52f,false,pen)
         stroke(1.6f,0x9fffffff.toInt())
-        canvas.drawArc(ellipse,38f+rotation,29f,false,pen)
-        val angle = (225f+rotation)*PI/180
-        light(canvas, cos(angle).toFloat()*rx, sin(angle).toFloat()*ry, 20f, 233,.64f)
+        canvas.drawArc(ellipse,38f,29f,false,pen)
+        val angle = 225f*PI/180
+        light(canvas, cos(angle).toFloat()*rx, sin(angle).toFloat()*ry, 20f, 233,if (connected) .64f else 0f)
         canvas.restore()
 
-        if (!steady) satellites(canvas,seconds,opening)
+        if (connected && !steady) satellites(canvas,seconds,opening)
         canvas.restore()
-        if (animate && t < 1f) requestTick()
+        if (spin || (animate && t < 1f)) requestTick()
     }
 
     private fun orbit(c: Canvas, r: Float, rotation: Float, strength: Float) {

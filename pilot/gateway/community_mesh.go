@@ -81,7 +81,7 @@ func signedSocket(d pilot.Directory, id string) (pilot.Path, string, error) {
 // outbound control requests. Data sessions still authenticate the device
 // twice and are forwarded only by the gateway that owns its reservation.
 func (c *Community) ConfigureMesh(config MeshConfig, peer tls.Certificate, server []byte, read func() (pilot.Directory, error)) error {
-	if read == nil || len(peer.Certificate) != 1 || peer.PrivateKey == nil || len(config.Peers) == 0 || len(config.Peers) > 7 {
+	if read == nil || len(peer.Certificate) != 1 || peer.PrivateKey == nil || len(config.Peers) == 0 || len(config.Peers) > 31 {
 		return errMesh
 	}
 	d, err := read()
@@ -153,7 +153,7 @@ func (m *communityMesh) source(r *http.Request) *meshLink {
 func (c *Community) peerStatus(w http.ResponseWriter, r *http.Request) {
 	m := c.mesh
 	l := m.source(r)
-	if l == nil || r.Host != m.local.Host || r.ProtoMajor != 1 || r.Method != http.MethodGet ||
+	if l == nil || len(r.TLS.PeerCertificates) != 1 || r.Host != m.local.Host || r.ProtoMajor != 1 || r.Method != http.MethodGet ||
 		(r.RequestURI != meshPath && r.RequestURI != registryPath) || r.ContentLength != 0 || sha256.Sum256(r.TLS.PeerCertificates[0].Raw) != l.pin {
 		http.NotFound(w, r)
 		return

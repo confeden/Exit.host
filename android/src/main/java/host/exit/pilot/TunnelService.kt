@@ -52,6 +52,7 @@ internal data class ViewState(
         "connecting" -> "Подключаемся"
         "checking" -> "Проверяем доступ"
         "unreachable" -> "Серверы недоступны"
+        "wifi-reconnect" -> "Переподключите Wi-Fi"
         "waiting" -> "Восстанавливаем связь"
         "capacity" -> "Все места сейчас заняты"
         "unbound" -> "Войдите заново"
@@ -124,7 +125,11 @@ class TunnelService : VpnService() {
     private var prepareFirst = false
     private val firstDeadline = Runnable {
         if (!stopping && prepareFirst && tun == null) {
-            shutdown(accessHint ?: if (preferredNetwork == 0L) "offline" else "unreachable")
+            val wifi = networks.any { (network, caps) ->
+                network.networkHandle == preferredNetwork && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+            }
+            val route = if (wifi && accessHint == null) manager.ipv6Route(preferredNetwork) else null
+            shutdown(NetworkPolicy.firstFailure(accessHint, preferredNetwork != 0L, route))
         }
     }
     private var revision = 0L

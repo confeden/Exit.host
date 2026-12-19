@@ -15,7 +15,7 @@ import (
 // meaningful for this process only. Neither it nor a network name is saved.
 const (
 	maxRouteHints = 3 * maxPaths
-	routeHintSize = 16 << 10
+	routeHintSize = 64 << 10
 )
 
 type routeSample struct {

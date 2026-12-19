@@ -4,8 +4,36 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.net.InetAddress
 
 class NetworkPolicyTest {
+    @Test fun onlyGlobalIPv6WithADefaultRouteCanGetAHeadStart() {
+        fun route(default: Boolean, vararg addresses: String) =
+            NetworkPolicy.ipv6Route(addresses.map { InetAddress.getByName(it) }, default)
+        for (default in listOf(false, true)) {
+            assertEquals(IPv6Route.ABSENT, route(default))
+            assertEquals(IPv6Route.ABSENT, route(default, "192.0.2.1", "fe80::1", "fd00::1", "::1"))
+        }
+        assertEquals(IPv6Route.MISSING_DEFAULT, route(false, "192.0.2.1", "2001:db8::1"))
+        assertEquals(IPv6Route.AVAILABLE, route(true, "fe80::1", "2a00::1"))
+    }
+
+    @Test fun onlyAnUnexplainedTimeoutOnAffectedWifiSuggestsReconnecting() {
+        for (route in IPv6Route.values()) {
+            fun failure(hint: String? = null, network: Boolean = true, wifi: Boolean = true) =
+                NetworkPolicy.firstFailure(hint, network, if (wifi) route else null)
+            assertEquals("unbound", failure("unbound"))
+            assertEquals("capacity", failure("capacity"))
+            assertEquals("offline", failure(network = false))
+            assertEquals("unreachable", failure(wifi = false))
+            assertEquals(if (route == IPv6Route.MISSING_DEFAULT) "wifi-reconnect" else "unreachable", failure())
+        }
+        val state = ViewState("wifi-reconnect")
+        assertEquals("Переподключите Wi-Fi", state.title)
+        assertFalse(state.seeking)
+        assertFalse(state.resumeAfterUpdate)
+    }
+
     @Test fun onlyFreshManualConnectionsMayWaitBeforeTakingOverRoutes() {
         for (sdk in 23..37) {
             assertEquals(sdk == 23 || sdk >= 29, NetworkPolicy.prepareBeforeRouting(true, sdk, false, false))

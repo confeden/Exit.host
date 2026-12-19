@@ -31,6 +31,7 @@ func init() {
 type Platform interface {
 	Bind(fd int32, network int64) bool
 	Constrained(network int64) bool
+	HasIPv6(network int64) bool
 	Sign(digest []byte) ([]byte, error)
 	Report(status string)
 }
@@ -67,6 +68,7 @@ func dialer(der []byte, platform Platform) (pilot.Dialer, error) {
 	return pilot.Dialer{
 		Identity:    tls.Certificate{Certificate: [][]byte{der}, PrivateKey: signer{pub, platform}, Leaf: c},
 		Constrained: platform.Constrained,
+		HasIPv6:     platform.HasIPv6,
 		Bind: func(fd int, network int64) error {
 			if network == 0 || !platform.Bind(int32(fd), network) {
 				return errors.New("physical socket protection failed")

@@ -1,5 +1,10 @@
 package host.exit.pilot
 
+import java.net.Inet6Address
+import java.net.InetAddress
+
+internal enum class IPv6Route { ABSENT, MISSING_DEFAULT, AVAILABLE }
+
 // Inputs are for eligible, non-VPN networks only. A successful tunnel is
 // direct evidence that this Wi-Fi can reach our gateway. Android's unrelated
 // validation check can change during handoff without any loss of service.
@@ -8,6 +13,21 @@ internal object NetworkPolicy {
     // Cover a 5 s attempt already running on Wi-Fi, a 12 s constrained
     // radio attempt and its 3.5 s activation. Never renew on a callback.
     const val FIRST_CONNECTION_MS = 22000L
+
+    // Restrict both the preference and the troubleshooting hint to global
+    // unicast addresses (2000::/3). Link-local and ULA alone are common.
+    fun ipv6Route(addresses: List<InetAddress>, hasDefault: Boolean): IPv6Route = when {
+        addresses.none { it is Inet6Address && (it.address[0].toInt() and 0xe0) == 0x20 } -> IPv6Route.ABSENT
+        hasDefault -> IPv6Route.AVAILABLE
+        else -> IPv6Route.MISSING_DEFAULT
+    }
+
+    fun firstFailure(accessHint: String?, hasNetwork: Boolean, wifiRoute: IPv6Route?) = when {
+        accessHint != null -> accessHint
+        !hasNetwork -> "offline"
+        wifiRoute == IPv6Route.MISSING_DEFAULT -> "wifi-reconnect"
+        else -> "unreachable"
+    }
 
     // Android 7 through 9 support always-on but do not expose its state
     // to the service. Keep the existing guard on those releases.

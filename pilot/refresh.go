@@ -123,7 +123,16 @@ func (d Dialer) mirror(ctx context.Context, p Path, current Directory, raw, root
 		return nil, err
 	}
 	client := d.httpClient(dest, network, conf)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+conf.ServerName+DirectoryPath, nil)
+	if err != nil {
+		return nil, err
+	}
 	if p.Protocol == Masque {
+		inBand := d.useInBandAuth(p)
+		if inBand {
+			conf = conf.Clone()
+			conf.Certificates = nil
+		}
 		paths := &migration{dialer: d, ipv6: dest.Address.Addr().Is6()}
 		defer paths.close()
 		sock, err := paths.transport(ctx, network)
@@ -133,15 +142,24 @@ func (d Dialer) mirror(ctx context.Context, p Path, current Directory, raw, root
 		tr := &http3.Transport{
 			TLSClientConfig: conf, DisableCompression: true, MaxResponseHeaderBytes: 8192,
 			Dial: func(ctx context.Context, _ string, tc *tls.Config, qc *quic.Config) (*quic.Conn, error) {
-				return sock.Dial(ctx, net.UDPAddrFromAddrPort(dest.Address), tc, qc)
+				q, err := sock.Dial(ctx, net.UDPAddrFromAddrPort(dest.Address), tc, qc)
+				if err != nil {
+					return nil, err
+				}
+				if inBand {
+					st := q.ConnectionState().TLS
+					auth, err := SignDeviceAuth(d.Identity, st.ExportKeyingMaterial, conf.ServerName, DirectoryPath)
+					if err != nil {
+						_ = q.CloseWithError(0, "")
+						return nil, err
+					}
+					req.Header.Set(DeviceAuthHeader, auth)
+				}
+				return q, nil
 			},
 		}
 		defer tr.Close()
 		client.Transport = tr
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+conf.ServerName+DirectoryPath, nil)
-	if err != nil {
-		return nil, err
 	}
 	tag := RevisionTag(current.Revision)
 	if !full {

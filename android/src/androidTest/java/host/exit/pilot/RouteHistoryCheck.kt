@@ -34,6 +34,7 @@ internal fun checkRouteHistory(app: Context, result: Bundle) {
         fun run(warm: Boolean): String {
             val reports = LinkedBlockingQueue<String>()
             val platform = AndroidPlatform(manager, null) { reports.offer(it) }
+            result.putBoolean("wifiIPv6",platform.hasIPv6(handle))
             val engine = Mobile.startPending(raw, root, der, "community", revision, platform)
             try {
                 if (warm) {
@@ -54,7 +55,12 @@ internal fun checkRouteHistory(app: Context, result: Bundle) {
                     check(routes.size > 2 && !routes.decodeToString().contains(handle.toString()))
                     Enrollment.saveRouteHints(scratch, routes)
                     check(routes.contentEquals(Enrollment.readRouteHints(scratch)))
-                    Enrollment.saveHints(scratch, engine.hints())
+                    val addresses = engine.hints()
+                    Enrollment.saveHints(scratch, addresses)
+                    // Report only the family, never the address or device key.
+                    val hints = JSONObject(addresses.decodeToString())
+                    result.putBoolean(if (warm) "restoredIPv6" else "coldIPv6",
+                        hints.keys().asSequence().any { ':' in hints.getJSONObject(it).getString("IP") })
                     check(manager.activeNetwork == network)
                     return path
                 }

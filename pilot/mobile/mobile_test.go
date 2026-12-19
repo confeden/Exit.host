@@ -33,6 +33,7 @@ func TestUpdateHintOnlyReordersExistingPaths(t *testing.T) {
 
 func (testPlatform) Bind(int32, int64) bool      { return false }
 func (testPlatform) Constrained(int64) bool      { return false }
+func (testPlatform) HasIPv6(int64) bool          { return false }
 func (testPlatform) Report(string)               {}
 func (testPlatform) Sign([]byte) ([]byte, error) { return nil, errors.New("unused") }
 

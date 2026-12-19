@@ -15,6 +15,7 @@ import host.exit.core.mobile.Mobile
 import host.exit.core.mobile.Platform
 import java.io.File
 import java.io.IOException
+import java.net.Inet6Address
 import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.MessageDigest
@@ -213,20 +214,35 @@ internal fun NetworkCapabilities.permitsTransport(): Boolean =
         (Build.VERSION.SDK_INT < 28 || !hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ||
             hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_ROAMING))
 
+@Suppress("DEPRECATION")
+private fun ConnectivityManager.physicalNetwork(handle: Long): Network? =
+    if (Build.VERSION.SDK_INT >= 28) Network.fromNetworkHandle(handle)
+    else allNetworks.firstOrNull { it.networkHandle == handle }
+
+internal fun ConnectivityManager.ipv6Route(handle: Long): IPv6Route {
+    if (handle == 0L) return IPv6Route.ABSENT
+    return try {
+        val selected = physicalNetwork(handle) ?: return IPv6Route.ABSENT
+        val link = getLinkProperties(selected) ?: return IPv6Route.ABSENT
+        NetworkPolicy.ipv6Route(link.linkAddresses.map { it.address },
+            link.routes.any { it.isDefaultRoute && it.destination.address is Inet6Address })
+    } catch (e: RuntimeException) {
+        Log.w("ExitPilot", "IPv6 route check unavailable: ${e.javaClass.simpleName}")
+        IPv6Route.ABSENT
+    }
+}
+
 internal class AndroidPlatform(
     private val manager: ConnectivityManager,
     private val vpn: VpnService?,
     private val status: (String) -> Unit
 ) : Platform {
-    @Suppress("DEPRECATION")
-    private fun physicalNetwork(handle: Long): Network? =
-        if (Build.VERSION.SDK_INT >= 28) Network.fromNetworkHandle(handle)
-        else manager.allNetworks.firstOrNull { it.networkHandle == handle }
+    override fun hasIPv6(network: Long): Boolean = manager.ipv6Route(network) == IPv6Route.AVAILABLE
 
     override fun constrained(network: Long): Boolean {
         if (network == 0L) return false
         return try {
-            val selected = physicalNetwork(network) ?: return false
+            val selected = manager.physicalNetwork(network) ?: return false
             val caps = manager.getNetworkCapabilities(selected) ?: return false
             // These are estimates of the first hop. Unknown (0) is not slow.
             caps.linkUpstreamBandwidthKbps in 1..96 || caps.linkDownstreamBandwidthKbps in 1..192
@@ -242,7 +258,7 @@ internal class AndroidPlatform(
             return false
         }
         return try {
-            val selected = physicalNetwork(network) ?: return false
+            val selected = manager.physicalNetwork(network) ?: return false
             if (manager.getNetworkCapabilities(selected)?.permitsTransport() != true) return false
             ParcelFileDescriptor.fromFd(fd).use { selected.bindSocket(it.fileDescriptor) }
             true

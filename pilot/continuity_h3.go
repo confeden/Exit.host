@@ -37,6 +37,11 @@ func (d Dialer) openH3Entry(ctx context.Context, dest Path, network int64, conf 
 		}
 	}()
 	conf.NextProtos = []string{http3.NextProtoH3}
+	inBand := d.useInBandAuth(dest)
+	if inBand {
+		conf = conf.Clone()
+		conf.Certificates = nil
+	}
 	qc := QUICConfig()
 	qc.EnableDatagrams = false
 	q, err := sock.Dial(ctx, net.UDPAddrFromAddrPort(dest.Address), conf, qc)
@@ -54,6 +59,14 @@ func (d Dialer) openH3Entry(ctx context.Context, dest Path, network int64, conf 
 	}
 	req.Proto = ContinuityProtocol
 	req.Header.Set(ContinuityHeader, pair)
+	if inBand {
+		st := q.ConnectionState().TLS
+		auth, err := SignDeviceAuth(d.Identity, st.ExportKeyingMaterial, conf.ServerName, ContinuityPath)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set(DeviceAuthHeader, auth)
+	}
 	stream, err := client.OpenRequestStream(ctx)
 	if err != nil {
 		return nil, err

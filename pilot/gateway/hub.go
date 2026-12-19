@@ -95,8 +95,19 @@ func (h *Hub) Output(b []byte) {
 	}
 }
 
+type deviceAuthContextKey struct{}
+
+func withDeviceAuth(ctx context.Context) context.Context {
+	return context.WithValue(ctx, deviceAuthContextKey{}, true)
+}
+
+func hasDeviceAuth(ctx context.Context) bool {
+	ok, _ := ctx.Value(deviceAuthContextKey{}).(bool)
+	return ok
+}
+
 func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.TLS == nil || len(r.TLS.PeerCertificates) != 1 {
+	if r.TLS == nil || (len(r.TLS.PeerCertificates) != 1 && !hasDeviceAuth(r.Context())) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
